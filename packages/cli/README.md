@@ -69,7 +69,7 @@ evernote-to-onenote --auth
 
 You will see a short URL and a code. Visit the URL, enter the code, and sign in with your **personal** Microsoft account. Your session is saved — you will not need to do this again.
 
-The tool signs in with this project's own Microsoft app, the same one the desktop app uses. Microsoft asks you to let it read and create your OneNote notes, see your basic profile and stay signed in. Your notes go from your computer to Microsoft's OneNote service and nowhere else.
+The tool signs in with this project's own Microsoft app, the same one the desktop app uses. Microsoft asks you to let it read, create and change your OneNote notebooks, see your basic profile and stay signed in. Your notes go from your computer to Microsoft's OneNote service and nowhere else.
 
 To use an app you registered yourself, set `MSAL_CLIENT_ID` to its ID before you run `--auth`. The app must allow personal Microsoft accounts and public client flows. In PowerShell:
 
@@ -82,6 +82,19 @@ evernote-to-onenote --auth
 
 ```powershell
 $env:MSAL_CLIENT_ID = "824932cc-71a6-463e-918b-9623d7d0ca66"
+evernote-to-onenote --auth
+```
+
+On a Mac or Linux:
+
+```sh
+MSAL_CLIENT_ID=824932cc-71a6-463e-918b-9623d7d0ca66 evernote-to-onenote --auth
+```
+
+In Command Prompt:
+
+```bat
+set MSAL_CLIENT_ID=824932cc-71a6-463e-918b-9623d7d0ca66
 evernote-to-onenote --auth
 ```
 
