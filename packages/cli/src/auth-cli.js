@@ -13,9 +13,10 @@ const SCOPES = ['Notes.Create', 'Notes.ReadWrite', 'Notes.Read', 'User.Read'];
 // Personal Microsoft accounts tenant
 const AUTHORITY = 'https://login.microsoftonline.com/consumers';
 
-// Default client ID: Microsoft Azure CLI public client (supports device-code on personal accounts).
-// Users can override via MSAL_CLIENT_ID env var if they register their own Azure AD app.
-const DEFAULT_CLIENT_ID = process.env.MSAL_CLIENT_ID || '04b07795-8ddb-461a-bbee-02f9e1bf7b46';
+// Default client ID: this project's own app registration, the same one the desktop app uses.
+// Microsoft refuses OneNote consent to its first-party apps (the Azure CLI ID used before).
+// Users can override via MSAL_CLIENT_ID env var if they register their own app.
+const DEFAULT_CLIENT_ID = process.env.MSAL_CLIENT_ID || '824932cc-71a6-463e-918b-9623d7d0ca66';
 
 // If no MSAL_CLIENT_ID env var is set, detect the client ID from the cache file.
 // This handles users who authenticated with a different client ID in a prior session.

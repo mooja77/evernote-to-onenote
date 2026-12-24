@@ -182,6 +182,35 @@ describe('auth module — MSAL mocking', () => {
     }
   });
 
+  it('signs in with the project app ID unless MSAL_CLIENT_ID is set', async () => {
+    const saved = process.env.MSAL_CLIENT_ID;
+    const hadCache = fs.existsSync(CACHE_FILE);
+    const backup = hadCache ? fs.readFileSync(CACHE_FILE) : null;
+    if (hadCache) fs.unlinkSync(CACHE_FILE);
+    const seen = [];
+    const fakeMsal = buildFakeMsal();
+    const Base = fakeMsal.PublicClientApplication;
+    fakeMsal.PublicClientApplication = class extends Base {
+      constructor(config) { super(config); seen.push(config.auth.clientId); }
+    };
+    const origLog = console.log;
+    console.log = () => {};
+    try {
+      delete process.env.MSAL_CLIENT_ID;
+      installFakeMsal(fakeMsal);
+      await require('../src/auth-cli').runAuthFlow();
+      process.env.MSAL_CLIENT_ID = 'custom-client-id';
+      delete require.cache[require.resolve('../src/auth-cli')];
+      await require('../src/auth-cli').runAuthFlow();
+      assert.deepEqual(seen, ['824932cc-71a6-463e-918b-9623d7d0ca66', 'custom-client-id']);
+    } finally {
+      console.log = origLog;
+      if (saved === undefined) delete process.env.MSAL_CLIENT_ID; else process.env.MSAL_CLIENT_ID = saved;
+      if (backup) fs.writeFileSync(CACHE_FILE, backup);
+      restoreMsal();
+    }
+  });
+
   it('cache plugin beforeCacheAccess is called during token acquire', async () => {
     let beforeCalled = false;
     const fakeMsal = buildFakeMsal({
