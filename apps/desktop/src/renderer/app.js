@@ -7,9 +7,27 @@ const $ = (id) => document.getElementById(id);
 const STEPS = { 1: 'step-file', 2: 'step-signin', 3: 'step-section', 4: 'step-import', 5: 'step-done' };
 
 const state = { enexPath: null, enexName: null, sectionId: null, sectionLabel: null };
-let signedIn = false;
+let accountStatus = { signedIn: false };
+let step = 1;
+let stepVersion = 0;
+let signOutPending = false;
+let destinationRequest;
+let queuedNotebookView;
+let sectionDraftVersion = 0;
+let sampleOpening = false;
+let sampleVersion = 0;
+
+function clearSampleStatus() {
+  sampleVersion++;
+  $('sample-status').textContent = '';
+}
 
 function goStep(n) {
+  if (step === 3 && n !== 3) $('new-section-form').hidden = true;
+  step = n;
+  stepVersion++;
+  clearSampleStatus();
+  showError('new-section-msg', '');
   for (const id of Object.values(STEPS)) $(id).hidden = true;
   $(STEPS[n]).hidden = false;
   document.querySelectorAll('.stepper .step').forEach((el) => {
@@ -17,9 +35,7 @@ function goStep(n) {
     el.classList.toggle('active', s === n);
     el.classList.toggle('done', s < n);
   });
-  // Account bar: shown when signed in — but hidden during the import (step 4)
-  // so its Sign out button cannot pull the token out from under the run.
-  $('account-bar').hidden = !(signedIn && n !== 4);
+  renderAccount();
   // Move focus to the new step's heading — keyboard and screen-reader users
   // otherwise lose their place when the card swaps out under them.
   const h = $(STEPS[n]).querySelector('h2');
@@ -70,6 +86,8 @@ function friendlyError(raw, context) {
     return 'This OneNote section is full. Check which notes are missing, then import those notes into a new section.';
   }
   if (context === 'import') {
+    if (s === 'wait for sign-out to finish before starting an import.' ||
+        s === 'sign in to microsoft before starting an import.') return raw;
     if (s.includes('enex file too large') || s.includes('not enough free memory')) {
       return 'This Evernote file is too large to open here. In Evernote, export a smaller group of notes as ENEX and choose that file.';
     }
@@ -112,12 +130,58 @@ function friendlyError(raw, context) {
   return 'Sign-in did not finish. Return from the Microsoft page and try again.';
 }
 
-// Set the "Signed in as ..." text and the signed-in flag. goStep controls
-// whether the bar is actually visible.
-function setAccount(account) {
+function showAccount(status) {
+  if (!status || status.superseded || status.revision < accountStatus.revision) return;
+  accountStatus = status;
+  renderAccount();
+}
+
+function renderAccount() {
+  const { phase, signedIn, account, storageWarning, cleanupPending, cleanupUnconfirmed } = accountStatus;
+  const signingIn = phase === 'signing-in';
+  const signingOut = phase === 'signing-out';
   const who = account && (account.username || account.name);
-  signedIn = !!who;
-  if (who) $('account-who').textContent = 'Signed in as ' + who;
+  $('account-who').textContent = signedIn ? (who ? 'Signed in as ' + who : 'Signed in to Microsoft') :
+    signingOut ? 'Signing out…' : signingIn ? 'Signing in…' : '';
+  $('account-bar').hidden = step === 4 || !(signedIn || signingOut || (signingIn && step !== 2));
+  $('btn-signout').hidden = !signedIn;
+  $('btn-signin').disabled = !!(cleanupPending || signingOut || signedIn);
+  $('btn-signin').textContent = signingIn ? 'Reopen Microsoft sign-in' : 'Sign in with Microsoft';
+  $('btn-signin-back').disabled = signingIn;
+  $('signin-wait').hidden = !signingIn;
+  $('btn-signout-retry').hidden = !cleanupPending;
+  let signOutMessage = '';
+  if (cleanupUnconfirmed) {
+    signOutMessage = 'The app couldn’t save your sign-out. Leave it open while it tries again.';
+  } else if (cleanupPending) {
+    signOutMessage = 'You’re signed out. The app will keep trying to remove the saved sign-in from this computer.';
+  }
+  showError('signout-error', signOutMessage);
+  let message = '';
+  if (signedIn && storageWarning === 'older-sign-in') {
+    message = 'You’re signed in for now. The app couldn’t protect your older saved sign-in. Choose Sign out to remove it when you’re done.';
+  } else if (signedIn && storageWarning === 'sign-in-not-saved') {
+    message = 'You’re signed in for now. The app couldn’t save this sign-in securely. You may need to sign in again next time.';
+  }
+  showError('signin-storage-warning', message);
+  updateOperationControls();
+}
+
+function updateOperationControls() {
+  const signingOut = signOutPending || accountStatus.phase === 'signing-out';
+  const canImport = accountStatus.signedIn && !signingOut && !destinationRequest && step !== 4;
+  const destinationBusy = !accountStatus.signedIn || signingOut || !!destinationRequest;
+  const creating = destinationRequest?.kind === 'create';
+  $('btn-start').disabled = !canImport || !state.sectionId;
+  $('btn-retry').disabled = !canImport;
+  $('done-error-list').inert = !canImport;
+  $('btn-signout').disabled = signingOut || step === 4;
+  $('btn-signout-retry').disabled = signingOut;
+  $('import-signout-wait').hidden = !signingOut;
+  $('btn-section-refresh').disabled = destinationBusy;
+  $('btn-create-section').setAttribute('aria-disabled', String(destinationBusy));
+  $('btn-create-section').textContent = creating ? 'Creating section…' : 'Create';
+  $('notebooks-loading').hidden = destinationRequest?.kind !== 'load';
 }
 
 // Spell out exactly where the notes will go before anything is written.
@@ -133,58 +197,50 @@ function updateDestination() {
 
 // ── Step 1: sign in ────────────────────────────────────────────────────
 
-// Each sign-in click bumps this. A click's result — or a Cancel — that no
-// longer matches the current value is ignored, so an abandoned sign-in can
-// never resurface and the UI never looks frozen.
-let signInAttempt = 0;
-
-function resetSignInUi() {
-  $('btn-signin').disabled = false;
-  $('btn-signin-back').disabled = false;
-  $('btn-signin').textContent = 'Sign in with Microsoft';
-  $('signin-wait').hidden = true;
-}
-
 $('btn-signin').addEventListener('click', async () => {
-  const attempt = ++signInAttempt;
   showError('signin-error', '');
-  $('btn-signin').disabled = true;
-  $('btn-signin-back').disabled = true;
-  $('btn-signin').textContent = 'Signing in…';
-  $('signin-wait').hidden = false;
   try {
-    const res = await api.signIn();
-    if (attempt !== signInAttempt) return; // cancelled or superseded
-    if (res && res.signedIn) {
-      setAccount(res.account);
+    const status = await api.signIn();
+    if (status.superseded) return;
+    showAccount(status);
+    if (step === 2 && accountStatus.signedIn) {
       goStep(3);
-      await loadNotebooks();
-    } else {
-      showError('signin-error', friendlyError(res && res.error, 'signin'));
+      await loadNotebooks(true);
+    } else if (step === 2 && accountStatus.phase !== 'signing-in') {
+      showError('signin-error', friendlyError(status.error, 'signin'));
     }
   } catch (err) {
-    if (attempt !== signInAttempt) return;
-    showError('signin-error', friendlyError(err && err.message, 'signin'));
-  } finally {
-    if (attempt === signInAttempt) resetSignInUi();
+    showError('signin-error', friendlyError(err.message, 'signin'));
   }
 });
 
-$('btn-signin-cancel').addEventListener('click', () => {
-  signInAttempt++; // invalidate the in-flight attempt
-  resetSignInUi();
-  showError('signin-error', '');
-});
-
+$('btn-signin-cancel').addEventListener('click', () => goStep(1));
 $('btn-signin-back').addEventListener('click', () => goStep(1));
 
-$('btn-signout').addEventListener('click', async () => {
-  try { await api.signOut(); } catch { return; }
-  setAccount(null);
-  notebookLoad++;
-  state.sectionId = null;
-  goStep(state.enexPath ? 2 : 1);
-});
+async function signOut() {
+  if (signOutPending || step === 4) return;
+  signOutPending = true;
+  updateOperationControls();
+  showError('signout-error', '');
+  try {
+    const status = await api.signOut();
+    showAccount(status);
+    if (status.error) {
+      showError('signout-error', status.error);
+      return;
+    }
+    clearDestination();
+    if (step !== 1) goStep(state.enexPath ? 2 : 1);
+  } catch {
+    showError('signout-error', 'Could not check Sign out. Choose Sign out to try again.');
+  } finally {
+    signOutPending = false;
+    updateOperationControls();
+  }
+}
+
+$('btn-signout').addEventListener('click', signOut);
+$('btn-signout-retry').addEventListener('click', signOut);
 
 // ── Step 2: choose file ────────────────────────────────────────────────
 
@@ -198,6 +254,8 @@ $('btn-pick').addEventListener('click', async () => {
     return;
   }
   if (!file) return;
+  clearSampleStatus();
+  if (file.path !== state.enexPath) clearDestination();
   state.enexPath = file.path;
   state.enexName = file.name;
   $('file-name').textContent = file.name + humanSize(file.sizeBytes);
@@ -206,19 +264,18 @@ $('btn-pick').addEventListener('click', async () => {
 });
 
 $('btn-file-next').addEventListener('click', async () => {
-  if (!signedIn) {
+  if (!accountStatus.signedIn) {
     $('btn-file-next').disabled = true;
     $('btn-file-next').textContent = 'Checking Microsoft sign-in…';
     try {
-      const session = await api.authStatus();
-      if (session?.signedIn) setAccount(session.account);
+      showAccount(await api.authStatus());
     } catch { /* the sign-in screen can still recover */ }
     $('btn-file-next').textContent = 'Next';
     $('btn-file-next').disabled = false;
   }
-  if (signedIn) {
+  if (accountStatus.signedIn) {
     goStep(3);
-    await loadNotebooks();
+    await loadNotebooks(true);
   } else {
     goStep(2);
   }
@@ -226,35 +283,72 @@ $('btn-file-next').addEventListener('click', async () => {
 
 // ── Step 3: pick section ───────────────────────────────────────────────
 
-let notebookLoad = 0;
-
-async function loadNotebooks(selectSectionId) {
-  const request = ++notebookLoad;
+function clearDestination() {
   state.sectionId = null;
   state.sectionLabel = null;
   updateDestination();
-  $('btn-start').disabled = true;
   $('notebooks').hidden = true;
   $('notebooks').innerHTML = '';
   $('new-section').hidden = true;
   $('new-section-form').hidden = true;
-  $('new-section-msg').hidden = true;
-  $('notebooks-loading').hidden = false;
-  showError('section-error', '');
+  $('new-section-name').value = '';
+  $('new-section-notebook').innerHTML = '';
+  sectionDraftChanged();
+  updateOperationControls();
+}
+
+function isDestinationView(view) {
+  return step === 3 && view === stepVersion && accountStatus.signedIn && !signOutPending;
+}
+
+async function runDestinationRequest(kind, run) {
+  const view = stepVersion;
+  destinationRequest = { kind, view };
+  updateOperationControls();
   try {
-    const notebooks = await api.listNotebooks();
-    if (request === notebookLoad) renderNotebooks(notebooks || [], selectSectionId);
-  } catch (err) {
-    if (request === notebookLoad) showError('section-error', friendlyError(err.message, 'load'));
+    await run(() => isDestinationView(view));
   } finally {
-    if (request === notebookLoad) $('notebooks-loading').hidden = true;
+    destinationRequest = undefined;
+    const queued = queuedNotebookView;
+    queuedNotebookView = undefined;
+    if (isDestinationView(queued)) {
+      await loadNotebooks();
+    } else {
+      updateOperationControls();
+    }
   }
+}
+
+async function loadNotebooks(entering = false) {
+  if (!isDestinationView(stepVersion)) return;
+  if (destinationRequest) {
+    // On re-entry, give the current page its own result after the old call settles.
+    if (entering && destinationRequest.view !== stepVersion) queuedNotebookView = stepVersion;
+    return;
+  }
+  showError('section-error', '');
+  showError('new-section-msg', '');
+  await runDestinationRequest('load', async (ownsView) => {
+    try {
+      const notebooks = await api.listNotebooks();
+      if (ownsView()) renderNotebooks(notebooks || [], state.sectionId);
+    } catch (err) {
+      if (ownsView()) showError('section-error', friendlyError(err.message, 'load'));
+    }
+  });
 }
 
 function renderNotebooks(notebooks, selectSectionId) {
   const root = $('notebooks');
+  const selectedNotebook = $('new-section-notebook').value;
   root.innerHTML = '';
+  state.sectionId = null;
+  state.sectionLabel = null;
+  updateDestination();
+  updateOperationControls();
   if (!notebooks || notebooks.length === 0) {
+    root.hidden = true;
+    $('new-section').hidden = true;
     showError('section-error',
       'No OneNote notebooks were found on this account. Create one in OneNote, then click Refresh.');
     return;
@@ -303,11 +397,12 @@ function renderNotebooks(notebooks, selectSectionId) {
         radio.name = 'section';
         radio.value = sec.id;
         radio.addEventListener('change', () => {
+          sectionDraftChanged();
           state.sectionId = sec.id;
           state.sectionLabel = nb.name + ' › ' + sec.name;
           document.querySelectorAll('.section-opt').forEach((o) => o.classList.remove('selected'));
           opt.classList.add('selected');
-          $('btn-start').disabled = false;
+          updateOperationControls();
           updateDestination();
         });
         const text = document.createElement('span');
@@ -325,7 +420,7 @@ function renderNotebooks(notebooks, selectSectionId) {
           opt.classList.add('selected');
           state.sectionId = sec.id;
           state.sectionLabel = nb.name + ' › ' + sec.name;
-          $('btn-start').disabled = false;
+          updateOperationControls();
           updateDestination();
         }
       }
@@ -352,6 +447,7 @@ function renderNotebooks(notebooks, selectSectionId) {
     o.textContent = nb.name;
     sel.appendChild(o);
   }
+  if (notebooks.some((nb) => nb.id === selectedNotebook)) sel.value = selectedNotebook;
   $('new-section').hidden = false;
 
   if (selectSectionId) {
@@ -360,15 +456,27 @@ function renderNotebooks(notebooks, selectSectionId) {
   }
 }
 
+function sectionDraftChanged() {
+  sectionDraftVersion++;
+  showError('new-section-msg', '');
+}
+
+$('new-section-name').addEventListener('input', sectionDraftChanged);
+$('new-section-notebook').addEventListener('change', sectionDraftChanged);
+
 $('btn-new-section-toggle').addEventListener('click', () => {
   const form = $('new-section-form');
   form.hidden = !form.hidden;
+  sectionDraftChanged();
   if (!form.hidden) $('new-section-name').focus();
 });
 
 $('btn-create-section').addEventListener('click', async () => {
+  if (destinationRequest || !isDestinationView(stepVersion)) return;
+  const input = $('new-section-name');
   const notebookId = $('new-section-notebook').value;
-  const name = $('new-section-name').value.trim();
+  const draft = input.value;
+  const name = draft.trim();
   $('new-section-msg').hidden = true;
   if (!name) {
     showError('new-section-msg', 'Type a name for the new section.');
@@ -382,19 +490,40 @@ $('btn-create-section').addEventListener('click', async () => {
     showError('new-section-msg', 'A section name cannot contain  ?  *  \\  /  :  <  >  |  &  #  %  ~');
     return;
   }
-  $('btn-create-section').disabled = true;
-  $('btn-create-section').textContent = 'Creating…';
-  try {
-    const sec = await api.createSection({ notebookId, name });
-    $('new-section-name').value = '';
-    // Reload so the new section appears in the list, and auto-select it.
-    await loadNotebooks(sec && sec.id);
-  } catch (err) {
-    showError('new-section-msg', friendlyError(err && err.message, 'createsection'));
-  } finally {
-    $('btn-create-section').disabled = false;
-    $('btn-create-section').textContent = 'Create';
-  }
+  const version = sectionDraftVersion;
+  await runDestinationRequest('create', async (ownsView) => {
+    const ownsDraft = () => ownsView() && version === sectionDraftVersion &&
+      input.value === draft && $('new-section-notebook').value === notebookId;
+    const canSelect = () => ownsDraft() && !$('notebooks').contains(document.activeElement);
+    let section;
+    try {
+      section = await api.createSection({ notebookId, name });
+      if (!ownsDraft()) return;
+      if (section?.refused) {
+        showError('new-section-msg', 'Couldn’t create the section. Check the notebook and try again.');
+        return;
+      }
+      if (!section?.id) throw new Error('Unconfirmed section');
+    } catch {
+      if (ownsDraft()) {
+        showError('new-section-msg', 'Click Refresh and check whether the section was created before trying again.');
+      }
+      return;
+    }
+
+    showError('new-section-msg', section.alreadyExists
+      ? 'This section is already in the notebook. Click Refresh to see it.'
+      : 'Section created. Click Refresh to see it.');
+    if (!canSelect()) return;
+
+    let notebooks;
+    try { notebooks = await api.listNotebooks(); } catch { return; }
+    if (!canSelect() || !notebooks?.some(nb => nb.sections?.some(sec => sec.id === section.id))) return;
+    showError('section-error', '');
+    renderNotebooks(notebooks, section.id);
+    input.value = '';
+    showError('new-section-msg', '');
+  });
 });
 
 $('btn-section-back').addEventListener('click', () => goStep(1));
@@ -479,6 +608,8 @@ $('btn-cancel').addEventListener('click', async () => {
 });
 
 async function startImport(copyKey) {
+  if (signOutPending || accountStatus.phase === 'signing-out' || !accountStatus.signedIn ||
+      destinationRequest || step === 4) return;
   goStep(4);
   counts = { imported: 0, skipped: 0, failed: 0 };
   $('progress-fill').style.width = '0%';
@@ -608,11 +739,36 @@ $('btn-again').addEventListener('click', () => {
 // ── Help and experienced-user fast path ────────────────────────────────
 
 $('btn-fast-path').addEventListener('click', () => api.openResource('cli'));
-$('btn-safe-example').addEventListener('click', () => api.openResource('example'));
+$('btn-safe-example').addEventListener('click', async () => {
+  if (sampleOpening) return;
+  const button = $('btn-safe-example');
+  const status = $('sample-status');
+  const request = ++sampleVersion;
+  sampleOpening = true;
+  button.setAttribute('aria-disabled', 'true');
+  button.textContent = 'Opening sample…';
+  status.textContent = 'Opening sample…';
+  try {
+    const result = await api.openResource('example');
+    if (!result?.opened) throw new Error('Sample open refused');
+    if (request === sampleVersion) {
+      status.textContent = 'If the sample opens, save it and choose it here.';
+    }
+  } catch {
+    if (request === sampleVersion) {
+      status.textContent = 'Couldn’t open the sample. Try Open sample file again, or choose your own Evernote export.';
+    }
+  } finally {
+    sampleOpening = false;
+    button.setAttribute('aria-disabled', 'false');
+    button.textContent = 'Open sample file';
+  }
+});
 document.querySelectorAll('[data-resource]').forEach((button) => {
   button.addEventListener('click', () => api.openResource(button.dataset.resource));
 });
 
 // ── Boot ───────────────────────────────────────────────────────────────
 
+api.onAccountChanged(showAccount);
 goStep(1);

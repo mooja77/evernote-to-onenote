@@ -1,25 +1,19 @@
 # Privacy
 
-`evernote-to-onenote` is designed to run locally. Your Evernote exports are read from disk and sent only to Microsoft OneNote through Microsoft Graph when you run a live import.
+Evernote to OneNote reads the export you choose from your computer. A live import sends the converted notes and attachments to Microsoft Graph to make pages in the OneNote section you choose.
 
-## What Leaves Your Machine
+## Microsoft sign-in and OneNote
 
-- Live imports send converted note content and attachments to Microsoft Graph so OneNote pages can be created.
-- `--dry-run` does not write to OneNote.
-- `--output-html <dir>` converts notes locally and does not call Microsoft Graph.
+The Windows app opens Microsoft sign-in in your browser. It uses your Microsoft session to show the account, find notebooks and sections, create sections when you ask, and copy and check pages. Microsoft handles sign-in and the data stored in OneNote. [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement)
 
-## What Stays Local
+## Files on your computer
 
-- Evernote `.enex` files.
-- `progress.json`, which records import progress.
-- `msal-cache.json`, which stores Microsoft auth cache data.
-- `.access-token`, if you choose to use the legacy token fallback.
-- Import logs and generated HTML previews.
+- Your original export stays where you saved it.
+- The Windows app uses Windows protection to save your Microsoft sign-in in your user profile. When the app opens a saved sign-in from an older version, it protects the file. If the app can’t protect it, it tells you, keeps the older file as it was, and tries again when it uses your sign-in. You can keep working while you’re signed in. Choose **Sign out** to remove the app’s saved sign-in. If the file is in use, the app keeps trying to remove it. It also leaves an empty reminder in your Windows home folder so it can finish signing out after you reopen the app. Your import history stays in the user profile so the app can pick up an unfinished import and recognise notes it has already copied.
+- The command-line tool can save conversion previews, logs, import progress and Microsoft sign-in files on your computer. An HTML preview runs locally.
 
-## Open-Source Bug Reports
+There’s no publisher account service, publisher analytics or hosted note processing. Microsoft’s sign-in software sends Microsoft information about how sign-in requests run. Help and example links open in your browser.
 
-Do not attach real notebooks, private logs, `progress.json`, `msal-cache.json`, or `.access-token` to public issues. If a bug needs sample data, create a tiny synthetic `.enex` file that reproduces the problem without personal content.
+## Questions
 
-## Maintainer Position
-
-This project should not add analytics, telemetry, crash reporting, or hosted processing without an explicit opt-in design and a clear privacy review.
+Use the [support page](https://github.com/mooja77/evernote-to-onenote/blob/main/docs/HELP.md). GitHub issues are public. Use the sample export or make up a note for the report. Keep your exports, sign-in files and private logs on your computer.
