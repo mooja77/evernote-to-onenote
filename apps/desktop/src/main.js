@@ -39,7 +39,16 @@ function assertTrustedRenderer(event) {
 // (the user has already signed in by the time this is used); MSAL refreshes
 // an expired token from the cached refresh token automatically.
 function oneNoteTokenProvider() {
-  return auth.createDesktopTokenProvider({ noInteractive: true });
+  const getToken = auth.createDesktopTokenProvider({ noInteractive: true });
+  return async () => {
+    try {
+      return await getToken();
+    } finally {
+      if (accountState.signedIn && accountState.storageWarning !== auth.getStorageWarning()) {
+        setAccountState('signed-in', { account: accountState.account });
+      }
+    }
+  };
 }
 
 function createWindow() {

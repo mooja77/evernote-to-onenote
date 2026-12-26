@@ -30,7 +30,10 @@ async function fakeMain(overrides = {}) {
   Object.assign(window, {
     webContents: Object.assign(new EventEmitter(), {
       setWindowOpenHandler() {},
-      send: (name, message) => { if (name === 'import:progress') sent.push(message.phase); },
+      send: (name, message) => {
+        if (name === 'import:progress') sent.push(message.phase);
+        if (name === 'auth:changed') overrides.onAccountChanged?.(message);
+      },
     }),
     loadFile() {},
     removeMenu() {},
@@ -161,7 +164,7 @@ function savedAccount(name) {
 }
 
 async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs.renameSync,
-  rmSync = fs.rmSync, onBrowserPage,
+  rmSync = fs.rmSync, onBrowserPage, onAccountChanged,
 } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'e2o-auth-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -239,7 +242,7 @@ async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs
     require: (id) => modules[id] ?? require(id),
   });
   const { call, opened } = await fakeMain({
-    profile, auth: module.exports,
+    profile, auth: module.exports, onAccountChanged,
     createOneNote: ({ getToken }) => ({
       listNotebooks: async () => {
         await getToken();
@@ -433,4 +436,30 @@ test('main rejects import during sign-out and sign-out during import', async () 
   assert.equal(removals, 1);
   finish.resolve({});
   assert.equal((await run).ok, true);
+});
+
+test('older sign-in protection retries on the next cache hit until it works', async (t) => {
+  let replacementAllowed = false;
+  const statuses = [];
+  const { call, cache, savedName } = await offlineAuth(t, {
+    onAccountChanged: (status) => statuses.push(status),
+    renameSync(from, to) {
+      if (!replacementAllowed) throw new Error('Fixture file is locked');
+      fs.renameSync(from, to);
+    },
+  });
+  const original = savedAccount('Older fixture');
+  fs.writeFileSync(cache, original);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const status = await call('auth:status');
+    assert.equal(status.signedIn, true);
+    assert.equal(status.storageWarning, 'older-sign-in');
+    assert.equal(fs.readFileSync(cache, 'utf8'), original);
+  }
+  replacementAllowed = true;
+  assert.equal((await call('onenote:notebooks')).length, 1);
+  assert.equal(savedName(), 'Older fixture');
+  assert.equal(statuses.at(-1).signedIn, true);
+  assert.equal(statuses.at(-1).storageWarning, undefined);
+  assert.equal((await call('auth:status')).storageWarning, undefined);
 });

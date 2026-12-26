@@ -50,7 +50,9 @@ function detectClientId(active) {
 }
 
 function readCache(active) {
-  if (active.unsaved !== undefined) return { serialized: active.unsaved };
+  if (active.unsaved !== undefined) {
+    return { serialized: active.unsaved, legacy: active.storageWarning === 'older-sign-in' };
+  }
   if (active.skipDisk) return null;
   if (!fs.existsSync(CACHE_FILE)) return null;
   const raw = fs.readFileSync(CACHE_FILE, 'utf8');
