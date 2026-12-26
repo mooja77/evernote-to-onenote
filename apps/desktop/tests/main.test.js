@@ -27,6 +27,7 @@ async function fakeMain(overrides = {}) {
   const opened = [];
   const sent = [];
   let closed = false;
+  const timers = new Set();
   Object.assign(window, {
     webContents: Object.assign(new EventEmitter(), {
       setWindowOpenHandler() {},
@@ -72,12 +73,26 @@ async function fakeMain(overrides = {}) {
     __dirname: source,
     process: { env: {}, platform: 'win32' },
     URL,
+    setTimeout(callback) {
+      const timer = { callback, unref() { return this; } };
+      timers.add(timer);
+      return timer;
+    },
+    clearTimeout(timer) { timers.delete(timer); },
     require: (id) => modules[id] ?? require(id),
   });
   await Promise.resolve();
   return {
     call: (name, ...args) => handlers.get(name)({ senderFrame: { url: rendererUrl } }, ...args),
     window,
+    app,
+    runCleanupTimer() {
+      assert.equal(timers.size, 1);
+      const [timer] = timers;
+      timers.delete(timer);
+      timer.callback();
+    },
+    cleanupTimerCount: () => timers.size,
     opened,
     sent,
     isClosed: () => closed,
@@ -169,12 +184,19 @@ async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs
   profile: existingProfile,
 } = {}) {
   const profile = existingProfile ?? fs.mkdtempSync(path.join(os.tmpdir(), 'e2o-auth-'));
-  if (!existingProfile) t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const home = profile + '-home';
+  if (!existingProfile) {
+    fs.mkdirSync(home);
+    t.after(() => {
+      fs.rmSync(profile, { recursive: true, force: true });
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+  }
   const cache = path.join(profile, 'msal-cache.json');
   const modules = {
     fs: { ...fs, renameSync, rmSync, writeFileSync },
     electron: {
-      app: { getPath: () => profile },
+      app: { getPath: (key) => key === 'home' ? home : profile },
       safeStorage: {
         isEncryptionAvailable: () => protect,
         encryptString: (value) => Buffer.from('protected fixture:' + value),
@@ -240,10 +262,10 @@ async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs
   const module = { exports: {} };
   vm.runInNewContext(authSource, {
     module, Buffer, console: { warn() {} }, __dirname: source,
-    process: { env: {} },
+    process: { env: {}, platform: process.platform },
     require: (id) => modules[id] ?? require(id),
   });
-  const { call, opened, window } = await fakeMain({
+  const { call, opened, window, app, runCleanupTimer, cleanupTimerCount } = await fakeMain({
     profile, auth: module.exports, onAccountChanged,
     createOneNote: ({ getToken }) => ({
       listNotebooks: async () => {
@@ -257,7 +279,7 @@ async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs
     }),
   });
   return {
-    call, opened, cache, profile, window,
+    call, opened, cache, profile, home, window, app, runCleanupTimer, cleanupTimerCount,
     savedName() {
       const { encrypted, data } = JSON.parse(fs.readFileSync(cache, 'utf8'));
       assert.equal(encrypted, true);
@@ -427,28 +449,102 @@ for (const suffix of ['', '.tmp']) {
   });
 }
 
-test('sign-out reports when the profile refused both recording and removing the saved sign-in', async (t) => {
-  let blocked = false;
-  const { call, cache } = await offlineAuth(t, {
+test('a second sign-out record survives profile write and cache removal refusals', async (t) => {
+  let profile, cache;
+  let locked = true;
+  const options = {
     writeFileSync(file, ...args) {
-      if (blocked) throw Object.assign(new Error('Profile refused the write'), { code: 'EACCES' });
+      if (locked && path.dirname(file) === profile) throw new Error('Profile refused the write');
       fs.writeFileSync(file, ...args);
     },
     rmSync(file, options) {
-      if (blocked) throw Object.assign(new Error('Profile refused removal'), { code: 'EACCES' });
+      if (locked && file === cache) throw new Error('Cache is locked');
+      fs.rmSync(file, options);
+    },
+  };
+  const first = await offlineAuth(t, options);
+  ({ profile, cache } = first);
+  fs.writeFileSync(cache, savedAccount('Older fixture'));
+  const removal = await first.call('auth:signOut');
+  assert.equal(removal.cleanupPending, true);
+  assert.equal(removal.cleanupUnconfirmed, false);
+  assert.equal(fs.existsSync(cache + '.signout-pending'), false);
+  assert.equal(fs.readdirSync(first.home).length, 1);
+  first.app.emit('before-quit');
+
+  const reopened = await offlineAuth(t, { ...options, profile });
+  assert.equal((await reopened.call('auth:status')).signedIn, false);
+  assert.equal((await reopened.call('auth:status')).cleanupPending, true);
+  assert.equal(fs.existsSync(cache), true);
+  reopened.app.emit('before-quit');
+
+  locked = false;
+  const recovered = await offlineAuth(t, { ...options, profile });
+  const status = await recovered.call('auth:status');
+  assert.equal(status.signedIn, false);
+  assert.equal(status.cleanupPending, false);
+  assert.equal(fs.existsSync(cache), false);
+  assert.deepEqual(fs.readdirSync(first.home), []);
+});
+
+test('both records are attempted on sign-out, on the timer, and before quit', async (t) => {
+  let refused = false;
+  let unlockOutsideProfile = false;
+  const writes = [];
+  const first = await offlineAuth(t, {
+    writeFileSync(file, ...args) {
+      writes.push(file);
+      if (refused && !(unlockOutsideProfile && path.dirname(file) === first.home)) {
+        throw new Error('Write refused');
+      }
+      fs.writeFileSync(file, ...args);
+    },
+    rmSync(file, options) {
+      if (refused && file === first.cache) throw new Error('Cache is locked');
       fs.rmSync(file, options);
     },
   });
-  fs.writeFileSync(cache, savedAccount('Older fixture'));
-  assert.equal((await call('auth:status')).signedIn, true);
-  blocked = true;
-  const status = await call('auth:signOut');
+  fs.writeFileSync(first.cache, savedAccount('Older fixture'));
+  refused = true;
+  const status = await first.call('auth:signOut');
   assert.equal(status.signedIn, false);
   assert.equal(status.cleanupPending, true);
   assert.equal(status.cleanupUnconfirmed, true);
-  assert.equal(fs.existsSync(cache), true);
-  blocked = false;
-  assert.equal((await call('auth:signOut')).cleanupPending, false);
+  assert.equal(writes.length, 2);
+
+  first.runCleanupTimer();
+  assert.equal((await first.call('auth:status')).cleanupUnconfirmed, true);
+  assert.equal(writes.length, 4);
+  unlockOutsideProfile = true;
+  first.app.emit('before-quit');
+  assert.equal(writes.length, 6);
+  assert.equal(first.cleanupTimerCount(), 0);
+  assert.equal(fs.readdirSync(first.home).length, 1);
+});
+
+test('the cleanup timer removes an unlocked cache and clears the warning once', async (t) => {
+  let locked = true;
+  const changes = [];
+  const first = await offlineAuth(t, {
+    onAccountChanged: (status) => changes.push(status),
+    rmSync(file, options) {
+      if (locked && file === first.cache) throw new Error('Cache is locked');
+      fs.rmSync(file, options);
+    },
+  });
+  fs.writeFileSync(first.cache, savedAccount('Older fixture'));
+  await first.call('auth:signOut');
+  const pending = changes.at(-1);
+  first.runCleanupTimer();
+  assert.equal(changes.at(-1), pending);
+
+  locked = false;
+  first.runCleanupTimer();
+  assert.equal(first.cleanupTimerCount(), 0);
+  assert.equal(changes.at(-1).signedIn, false);
+  assert.equal(changes.at(-1).cleanupPending, false);
+  assert.equal(fs.existsSync(first.cache), false);
+  assert.deepEqual(fs.readdirSync(first.home), []);
 });
 
 test('Microsoft callback pages send the user back to the app for the result', async (t) => {

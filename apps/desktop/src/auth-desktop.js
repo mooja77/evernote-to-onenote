@@ -1,5 +1,6 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const fs = require('fs');
 const path = require('path');
 const { PublicClientApplication } = require('@azure/msal-node');
@@ -7,7 +8,13 @@ const { app, safeStorage } = require('electron');
 
 // The desktop cache always lives in Electron's per-user profile.
 const CACHE_FILE = path.join(app.getPath('userData'), 'msal-cache.json');
-const SIGN_OUT_FILE = CACHE_FILE + '.signout-pending';
+// The backup survives a refusal in userData and contains no account data.
+const profilePath = process.platform === 'win32' ? CACHE_FILE.toLowerCase() : CACHE_FILE;
+const profileId = createHash('sha256').update(profilePath).digest('hex');
+const SIGN_OUT_FILES = [
+  CACHE_FILE + '.signout-pending',
+  path.join(app.getPath('home'), '.evernote-to-onenote-signout-' + profileId),
+];
 let session = {};
 
 const SCOPES = ['Notes.Create', 'Notes.ReadWrite', 'Notes.Read', 'User.Read'];
@@ -198,12 +205,14 @@ function getStorageWarning() {
 }
 
 function hasPendingSignOut() {
-  try {
-    fs.lstatSync(SIGN_OUT_FILE);
-    return true;
-  } catch (error) {
-    return error.code !== 'ENOENT';
-  }
+  return SIGN_OUT_FILES.some((file) => {
+    try {
+      fs.lstatSync(file);
+      return true;
+    } catch (error) {
+      return error.code !== 'ENOENT';
+    }
+  });
 }
 
 function clearSavedSession() {
@@ -211,11 +220,14 @@ function clearSavedSession() {
   session = { skipDisk: true };
   // Record the intent before removing either file so a restart never restores
   // a session whose removal is incomplete.
-  let recorded = true;
-  try {
-    fs.writeFileSync(SIGN_OUT_FILE, '', { flag: 'a', mode: 0o600, flush: true });
-  } catch {
-    recorded = fs.existsSync(SIGN_OUT_FILE);
+  let recorded = false;
+  for (const file of SIGN_OUT_FILES) {
+    try {
+      fs.writeFileSync(file, '', { flag: 'a', mode: 0o600, flush: true });
+      recorded = true;
+    } catch {
+      if (fs.existsSync(file)) recorded = true;
+    }
   }
 
   let cleanupPending = false;
@@ -228,12 +240,14 @@ function clearSavedSession() {
   }
   if (cleanupPending) return { cleanupPending, cleanupUnconfirmed: !recorded };
 
-  try {
-    fs.rmSync(SIGN_OUT_FILE, { force: true });
-    return { cleanupPending: false };
-  } catch {
-    return { cleanupPending: true };
+  for (const file of SIGN_OUT_FILES) {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      cleanupPending = true;
+    }
   }
+  return { cleanupPending };
 }
 
 module.exports = {

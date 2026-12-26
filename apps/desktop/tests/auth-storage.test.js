@@ -1,14 +1,16 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-test('desktop sign-in writes and clears its cache only under Electron userData', async () => {
+test('desktop sign-in keeps credentials in userData and records sign-out in two places', async () => {
   const profile = path.resolve('test-user-profile');
   const cache = path.join(profile, 'msal-cache.json');
+  const home = path.resolve('test-home');
   const source = fs.readFileSync(path.join(__dirname, '../src/auth-desktop.js'), 'utf8');
   const writes = [];
   const moves = [];
@@ -22,7 +24,7 @@ test('desktop sign-in writes and clears its cache only under Electron userData',
       rmSync: (file) => removals.push(file),
     },
     electron: {
-      app: { getPath: (key) => { assert.equal(key, 'userData'); return profile; } },
+      app: { getPath: (key) => ({ userData: profile, home })[key] },
       safeStorage: {
         isEncryptionAvailable: () => true,
         encryptString: (value) => Buffer.from(value),
@@ -54,6 +56,8 @@ test('desktop sign-in writes and clears its cache only under Electron userData',
   assert.deepEqual(moves, [[cache + '.tmp', cache]]);
   mod.exports.clearSavedSession();
   const marker = cache + '.signout-pending';
-  assert.deepEqual(writes, [cache + '.tmp', marker]);
-  assert.deepEqual(removals, [cache, cache + '.tmp', marker]);
+  const profileId = createHash('sha256').update(cache).digest('hex');
+  const backup = path.join(home, '.evernote-to-onenote-signout-' + profileId);
+  assert.deepEqual(writes, [cache + '.tmp', marker, backup]);
+  assert.deepEqual(removals, [cache, cache + '.tmp', marker, backup]);
 });

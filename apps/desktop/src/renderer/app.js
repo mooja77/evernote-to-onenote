@@ -152,9 +152,9 @@ function renderAccount() {
   $('btn-signout-retry').hidden = !cleanupPending;
   let signOutMessage = '';
   if (cleanupUnconfirmed) {
-    signOutMessage = 'Could not finish signing out. Try removing the saved sign-in again before closing the app.';
+    signOutMessage = 'The app couldn’t save your sign-out. Leave it open while it tries again.';
   } else if (cleanupPending) {
-    signOutMessage = 'You’re signed out for now. A saved sign-in file is still on this computer. Try again to remove it.';
+    signOutMessage = 'You’re signed out. The app will keep trying to remove the saved sign-in from this computer.';
   }
   showError('signout-error', signOutMessage);
   let message = '';

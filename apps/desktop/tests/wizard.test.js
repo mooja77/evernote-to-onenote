@@ -115,7 +115,7 @@ test('the wizard asks the user to retry when Sign out cannot remove the saved si
   const error = elements.get('signout-error');
   assert.ok(error);
   assert.equal(error.hidden, false);
-  assert.match(error.textContent, /signed out.*file.*try again/i);
+  assert.match(error.textContent, /signed out.*keep trying.*saved sign-in/i);
   assert.equal(elements.get('account-bar').hidden, true);
   assert.equal(elements.get('btn-signin').disabled, true);
   assert.equal(elements.get('btn-signout-retry').hidden, false);

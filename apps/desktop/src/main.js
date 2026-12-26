@@ -116,8 +116,34 @@ app.on('window-all-closed', () => {
 
 // ── IPC: authentication ──────────────────────────────────────────────────
 
-let accountState = { phase: 'signed-out', signedIn: false, cleanupPending: auth.hasPendingSignOut(), revision: 0 };
+// Finish any recorded cleanup before the first account lookup.
+const startupCleanup = auth.hasPendingSignOut() ? auth.clearSavedSession() : {};
+let accountState = {
+  phase: 'signed-out', signedIn: false, cleanupPending: false, cleanupUnconfirmed: false, revision: 0, ...startupCleanup,
+};
 let signInRequest;
+let cleanupRetry;
+
+function scheduleCleanupRetry() {
+  clearTimeout(cleanupRetry);
+  cleanupRetry = accountState.cleanupPending ? setTimeout(retrySignOutCleanup, 5000).unref() : undefined;
+}
+
+function retrySignOutCleanup() {
+  const cleanup = auth.clearSavedSession();
+  if (cleanup.cleanupPending !== accountState.cleanupPending ||
+      Boolean(cleanup.cleanupUnconfirmed) !== accountState.cleanupUnconfirmed) {
+    setAccountState('signed-out', cleanup);
+  } else {
+    scheduleCleanupRetry();
+  }
+}
+
+scheduleCleanupRetry();
+app.on('before-quit', () => {
+  clearTimeout(cleanupRetry);
+  if (accountState.cleanupPending) auth.clearSavedSession();
+});
 
 function setAccountState(phase, { account, cleanupPending = false, cleanupUnconfirmed = false } = {}) {
   const signedIn = phase === 'signed-in';
@@ -126,6 +152,7 @@ function setAccountState(phase, { account, cleanupPending = false, cleanupUnconf
     storageWarning: signedIn ? auth.getStorageWarning() : undefined,
     revision: accountState.revision + 1,
   };
+  scheduleCleanupRetry();
   mainWindow?.webContents.send('auth:changed', accountState);
   return accountState;
 }

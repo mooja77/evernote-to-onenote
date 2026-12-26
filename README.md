@@ -10,7 +10,7 @@ accounts only.
 
 [**Download Evernote to OneNote for Windows**](https://github.com/mooja77/evernote-to-onenote/releases/latest/download/EvernoteToOneNote-Setup.exe)
 
-Open **EvernoteToOneNote-Setup.exe** from Downloads. On desktop 1.0.8 and later,
+Open **EvernoteToOneNote-Setup.exe** from Downloads. On desktop 1.4.7 and later,
 setup installs for your Windows account and opens the app automatically. If Windows
 shows a warning, check that you downloaded it from the official release below. On a
 managed computer, ask your IT team if Windows blocks setup.
