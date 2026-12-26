@@ -37,7 +37,6 @@ test('runImport imports the sample enex into a fixed section and reports progres
     sectionId: 'sec-test',
     getToken: async () => 'TKN',
     client: fakeClient(),
-    force: true,                         // ignore any resume state — we are testing a fresh import
     onProgress: (e) => phases.push(e.phase + (e.status ? ':' + e.status : '')),
   });
   assert.ok(result.imported >= 1, 'at least one note imported');
@@ -124,4 +123,58 @@ test('a saved page that cannot be checked is shown as needing attention and is n
   assert.strictEqual(resumed.skipped, 0);
   assert.strictEqual(resumed.failed, 3);
   assert.match(resumed.errors[0].message, /Recorded page could not be checked/);
+});
+
+test('renaming an export keeps verified pages and uncertain writes in the same journal', async (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'e2o-renamed-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const renamed = path.join(temp, 'renamed.enex');
+  fs.copyFileSync(SAMPLE_ENEX, renamed);
+  let writes = 0;
+  const client = {
+    createPage: async (_section, title) => {
+      writes++;
+      if (title === 'Project Ideas') throw new Error('Connection closed after upload');
+      return { id: title };
+    },
+  };
+  client.createPageWithAttachments = client.createPage;
+  const args = { sectionId: 'target', client, verifyRecordedPage: async () => 'exists' };
+  const first = await runImport({ ...args, enexPath: SAMPLE_ENEX });
+  assert.equal(first.imported, 2);
+  const retry = await runImport({ ...args, enexPath: renamed });
+  assert.deepEqual([retry.imported, retry.skipped, retry.failed, writes], [0, 2, 1, 3]);
+});
+
+test('different content in a same-named export is copied even when title and date match', async (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'e2o-different-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const name = path.basename(SAMPLE_ENEX);
+  const changed = path.join(temp, name);
+  const original = fs.readFileSync(SAMPLE_ENEX, 'utf8');
+  const altered = original.replace(/<en-note>/, '<en-note><p>A different note body</p>');
+  assert.notEqual(altered, original);
+  fs.writeFileSync(changed, altered);
+  const args = { sectionId: 'target', client: fakeClient(), verifyRecordedPage: async () => 'exists' };
+  await runImport({ ...args, enexPath: SAMPLE_ENEX });
+  const result = await runImport({ ...args, enexPath: changed });
+  assert.deepEqual([result.imported, result.skipped, result.failed], [1, 2, 0]);
+});
+
+test('older completed and pending records require a OneNote check even with a different filename', async () => {
+  const { parseEnexFile } = require('evernote-onenote-engine');
+  const notes = await parseEnexFile(SAMPLE_ENEX);
+  const oldName = 'old-name.enex';
+  const key = (note) => ['target', oldName, note.title, note.created].join('::');
+  fs.writeFileSync(TMP_PROGRESS, JSON.stringify({
+    version: 2,
+    files: { [oldName]: { imported: { [key(notes[0])]: { onenote_page_id: 'p-old' } } } },
+    pendingDesktopPages: { [key(notes[1])]: true },
+  }));
+  const result = await runImport({
+    enexPath: SAMPLE_ENEX, sectionId: 'target', client: fakeClient(),
+    verifyRecordedPage: async () => assert.fail('an old record cannot verify note content'),
+  });
+  assert.deepEqual([result.imported, result.skipped, result.failed], [1, 0, 2]);
+  assert.ok(result.errors.every(({ message }) => /older import history/.test(message)));
 });

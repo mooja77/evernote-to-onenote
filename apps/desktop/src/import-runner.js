@@ -4,7 +4,8 @@
 // the engine's import core while keeping a section-scoped record of what
 // was sent and which writes still need to be checked.
 
-const path = require('path');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
 const {
   parseEnexFile,
   importNotes,
@@ -16,12 +17,36 @@ const {
   OneNoteClient,
 } = require('evernote-onenote-engine');
 
-// Stable per-note identity for the resume ledger. Scoped by target section
-// so that re-importing the same .enex into a DIFFERENT section is not
-// mistaken for an already-done note (and silently skipped). Re-importing
-// into the SAME section still resolves to the same key — a genuine resume.
-function desktopNoteKey(sectionId) {
-  return (filename, note) => `${sectionId}::${filename}::${note.title || 'Untitled'}::${note.created || ''}`;
+function noteKeys(section, notes) {
+  const occurrences = new Map();
+  return notes.map(({ resources, updated, ...note }) => {
+    // The edit timestamp alone does not change anything sent to OneNote.
+    const hash = createHash('sha256').update(JSON.stringify(note));
+    for (const resource of resources) {
+      hash.update(JSON.stringify([resource.mime, resource.fileName]));
+      hash.update(createHash('sha256').update(resource.data, 'base64').digest());
+    }
+    const fingerprint = hash.digest('hex');
+    const occurrence = (occurrences.get(fingerprint) || 0) + 1;
+    occurrences.set(fingerprint, occurrence);
+    return `${section}:${fingerprint}:${occurrence}`;
+  });
+}
+
+// Old journals have titles and dates but no content. Hold matching notes for
+// review even when the file has since been renamed.
+function legacyNotes(progress, pending, sectionId) {
+  const prefix = `${sectionId}::`;
+  const matches = new Set();
+  for (const key of [
+    ...Object.keys(pending),
+    ...Object.values(progress.files).flatMap((file) => Object.keys(file?.imported || {})),
+  ]) {
+    if (!key.startsWith(prefix)) continue;
+    const filenameEnd = key.indexOf('::', prefix.length);
+    if (filenameEnd !== -1) matches.add(key.slice(filenameEnd + 2).replace(/::note-\d+$/, ''));
+  }
+  return matches;
 }
 
 /**
@@ -33,14 +58,12 @@ function desktopNoteKey(sectionId) {
  * @param {Function} opts.getToken      async (forceRefresh?) => bearer token
  * @param {Function} [opts.onProgress]  receives structured progress events
  * @param {Function} [opts.shouldCancel] () => boolean, checked between notes
- * @param {boolean}  [opts.force]       re-import notes even if the resume
- *                                      ledger already lists them as done
  * @param {object}   [opts.client]      optional pre-built OneNoteClient (for tests)
  * @param {Function} [opts.verifyRecordedPage] one recorded page check (replaceable in tests)
  * @returns {Promise<{total,imported,skipped,failed,cancelled,errors}>}
  */
 async function runImport({
-  enexPath, sectionId, getToken, onProgress, shouldCancel, force = false,
+  enexPath, sectionId, getToken, onProgress, shouldCancel,
   client = null, verifyRecordedPage = verifyImport,
 }) {
   const emit = (e) => {
@@ -55,6 +78,11 @@ async function runImport({
   const total = notes.length;
   const progress = loadProgress({ strict: true });
   const pending = progress.pendingDesktopPages ??= {};
+  const section = `desktop-v2:${JSON.stringify(sectionId)}`;
+  const keys = noteKeys(section, notes);
+  const oldNotes = legacyNotes(progress, pending, sectionId);
+  const review = new Set(notes.flatMap((note, i) =>
+    oldNotes.has(`${note.title || 'Untitled'}::${note.created || ''}`) ? [keys[i]] : []));
   const oneNote = client || new OneNoteClient({ getToken, protectPageWrites: true });
 
   emit({ phase: 'start', total });
@@ -81,18 +109,17 @@ async function runImport({
     notebook: { id: null },
     targetSection: { id: sectionId },
     progress,
-    noteKeyFn: desktopNoteKey(sectionId),
-    resume: !force,
-    forceReimport: force,
+    noteKeyFn: (_filename, _note, index) => keys[index],
+    resume: true,
     concurrency: 1,
     shouldCancel: typeof shouldCancel === 'function' ? shouldCancel : () => false,
-    isImported,
-    verifyImport: (ledger, file, key, graph) => {
-      return ledger.files[file].imported[key].onenote_page_id
-        ? verifyRecordedPage(ledger, file, key, graph) : 'unknown';
-    },
+    isImported: (ledger, _filename, key) =>
+      !Object.hasOwn(pending, key) && isImported(ledger, section, key),
+    verifyImport: (ledger, _filename, key, graph) =>
+      verifyRecordedPage(ledger, section, key, graph),
     beforePageWrite: async (key, write) => {
       if (Object.hasOwn(pending, key)) throw uncertain();
+      if (review.has(key)) throw new Error('This note matches older import history. Check it in OneNote.');
       pending[key] = true;
       try {
         saveProgress(progress);
@@ -113,7 +140,7 @@ async function runImport({
         throw uncertain();
       }
     },
-    markImported,
+    markImported: (ledger, _filename, key, pageId) => markImported(ledger, section, key, pageId),
     saveProgress: (_ledger, key) => clearPending(key, uncertain),
     onEvent: (e) => {
       const current = (e.index != null ? e.index : 0) + 1;

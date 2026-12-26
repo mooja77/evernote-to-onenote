@@ -45,6 +45,9 @@ function friendlyError(raw, context) {
   if (s.includes('page outcome is unknown')) {
     return 'OneNote may already have this page. Open the destination and check. If it is missing, export just this note and import it into a new section.';
   }
+  if (s.includes('older import history')) {
+    return 'Open the destination and check this note. If it is missing, export just this note and import it into a new section.';
+  }
   if (s.includes('recorded page could not be checked')) {
     return 'The app could not check this page in OneNote. Check your connection or sign in again, then retry.';
   }
@@ -520,7 +523,7 @@ function showDone(result) {
       number.format(summary.failed) + ' need attention · ' +
       number.format(summary.total) + ' in the file';
     const needsPageCheck = summary.errors?.some((error) =>
-      /page outcome is unknown|recorded page could not be checked/i.test(error.message));
+      /page outcome is unknown|recorded page could not be checked|older import history/i.test(error.message));
     $('btn-open-onenote').hidden = !(summary.imported || summary.skipped || needsPageCheck);
     $('btn-retry').hidden = !(summary.cancelled || summary.failed);
     $('btn-retry').textContent = summary.cancelled ? 'Continue import' : 'Retry unfinished notes';
