@@ -34,3 +34,14 @@ test('setup never runs a wizard-era uninstaller or recursively clears an install
   assert.doesNotMatch(script, /RMDir\s+\/r|uninstallOldVersion/);
   assert.match(script, /ExecShell "open" "\$INSTDIR\\\$\{PRODUCT_FILENAME\}\.exe"/);
 });
+
+test('Windows setup and portable ZIP carry app, dependency and FFmpeg source notices', () => {
+  const desktop = path.resolve(__dirname, '..');
+  const appLicense = build.extraFiles.find((entry) => entry.to === 'LICENSE.txt');
+  assert.match(fs.readFileSync(path.resolve(desktop, appLicense.from), 'utf8'), /MIT License/);
+  const notices = build.extraFiles.find((entry) => entry.to === 'Third-party notices');
+  const folder = path.resolve(desktop, notices.from);
+  assert.match(fs.readFileSync(path.join(folder, 'FFmpeg.txt'), 'utf8'), /ad41607c61898cf7150e0fb20fe4bbabd44922a3/);
+  assert.match(fs.readFileSync(path.join(folder, 'LGPL-2.1.txt'), 'utf8'), /Version 2\.1/);
+  assert.match(fs.readFileSync(path.join(folder, 'tr46-0.0.3.txt'), 'utf8'), /Copyright \(c\) Sebastian Mayr/);
+});

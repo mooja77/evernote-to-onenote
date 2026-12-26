@@ -33,6 +33,10 @@
       "src/**/*",
       "package.json"
     ],
+    "extraFiles": [
+      { "from": "../../LICENSE", "to": "LICENSE.txt" },
+      { "from": "notices", "to": "Third-party notices" }
+    ],
     "win": {
       "target": ["nsis", "zip"],
       "artifactName": "EvernoteToOneNote-Portable.${ext}"

@@ -1,0 +1,23 @@
+FFmpeg in Evernote to OneNote for Windows
+=======================================
+
+Electron 43.1.1 contains the separately loaded ffmpeg.dll. FFmpeg is
+licensed under the GNU Lesser General Public License, version 2.1 or later.
+See LGPL-2.1.txt and the FFmpeg entry in LICENSES.chromium.html for the
+license, copyrights and third-party notices.
+
+Source for this DLL and the scripts that build it:
+
+- Electron v43.1.1 source: https://github.com/electron/electron/tree/v43.1.1
+- Chromium 150.0.7871.114: https://chromium.googlesource.com/chromium/src/+/refs/tags/150.0.7871.114
+- Chromium's FFmpeg fork, pinned in that Chromium tag's DEPS:
+  https://chromium.googlesource.com/chromium/third_party/ffmpeg/+/ad41607c61898cf7150e0fb20fe4bbabd44922a3
+- Electron's patches to FFmpeg: https://github.com/electron/electron/tree/v43.1.1/patches/ffmpeg
+- Build instructions: https://github.com/electron/electron/blob/v43.1.1/docs/development/build-instructions-gn.md
+- Release options: https://github.com/electron/electron/blob/v43.1.1/build/args/release.gn
+
+To use your own compatible version, close the app, extract the portable
+ZIP into a writable folder and replace ffmpeg.dll with your build for the
+same Windows architecture and Electron version. You may modify FFmpeg for
+your own use and reverse engineer the app for debugging those changes, as
+provided by the LGPL.
