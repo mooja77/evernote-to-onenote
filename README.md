@@ -42,7 +42,8 @@ the same file and section again; verified pages are skipped. Practice first with
 
 To update, finish or stop your import, close the app, then download and run the
 latest setup from this page. Use the same Windows account so the app can pick up
-the import history it saved there.
+the import history it saved there. If you previously installed the app for everyone
+on the computer, remove that copy first. Windows may ask an administrator to remove it.
 
 To remove the app, open **Start → Settings → Apps → Installed apps**, find
 **Evernote to OneNote**, and choose **Uninstall**. Setup keeps the app's local

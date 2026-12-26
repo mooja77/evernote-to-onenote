@@ -116,15 +116,29 @@ ipcMain.handle('auth:status', async () => {
   }
 });
 
-// Start the interactive sign-in. MSAL opens the user's system browser to the
-// Microsoft sign-in page (authorization-code flow with PKCE) and catches the
-// result on a localhost loopback port; this call resolves once that completes.
-ipcMain.handle('auth:signIn', async () => {
+// Keep one Microsoft sign-in in flight. If a browser tab was closed, reopen
+// the same outstanding request so an older attempt cannot overtake the new one.
+let signInRequest;
+let signInUrl;
+ipcMain.handle('auth:signIn', async (event) => {
+  assertTrustedRenderer(event);
   try {
-    await auth.getAuthenticatedToken({
-      openBrowser: async (url) => { await shell.openExternal(url); },
-    });
-    return { signedIn: true, account: await auth.getSignedInAccount() };
+    const active = signInRequest;
+    if (active) {
+      if (signInUrl) await shell.openExternal(signInUrl);
+      return await active;
+    }
+    signInRequest = auth.getAuthenticatedToken({
+      openBrowser: async (url) => {
+        signInUrl = url;
+        await shell.openExternal(url);
+      },
+    }).then(async () => ({ signedIn: true, account: await auth.getSignedInAccount() }))
+      .finally(() => {
+        signInRequest = null;
+        signInUrl = null;
+      });
+    return await signInRequest;
   } catch (err) {
     return { signedIn: false, error: err.message };
   }
