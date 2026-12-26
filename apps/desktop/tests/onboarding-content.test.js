@@ -12,7 +12,7 @@ test('desktop exposes no more than five beginner steps and searchable help', () 
   assert.strictEqual((html.match(/class="step" data-step=/g) || []).length, 5);
   assert.match(html, /id="help-search"/);
   assert.match(html, /CLI fast path/);
-  assert.match(html, /Get safe example/);
+  assert.match(html, />Open sample file</);
 });
 
 test('safe example and matching caption track are present', () => {

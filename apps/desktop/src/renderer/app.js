@@ -14,11 +14,19 @@ let signOutPending = false;
 let destinationRequest;
 let queuedNotebookView;
 let sectionDraftVersion = 0;
+let sampleOpening = false;
+let sampleVersion = 0;
+
+function clearSampleStatus() {
+  sampleVersion++;
+  $('sample-status').textContent = '';
+}
 
 function goStep(n) {
   if (step === 3 && n !== 3) $('new-section-form').hidden = true;
   step = n;
   stepVersion++;
+  clearSampleStatus();
   showError('new-section-msg', '');
   for (const id of Object.values(STEPS)) $(id).hidden = true;
   $(STEPS[n]).hidden = false;
@@ -246,6 +254,7 @@ $('btn-pick').addEventListener('click', async () => {
     return;
   }
   if (!file) return;
+  clearSampleStatus();
   if (file.path !== state.enexPath) clearDestination();
   state.enexPath = file.path;
   state.enexName = file.name;
@@ -730,7 +739,31 @@ $('btn-again').addEventListener('click', () => {
 // ── Help and experienced-user fast path ────────────────────────────────
 
 $('btn-fast-path').addEventListener('click', () => api.openResource('cli'));
-$('btn-safe-example').addEventListener('click', () => api.openResource('example'));
+$('btn-safe-example').addEventListener('click', async () => {
+  if (sampleOpening) return;
+  const button = $('btn-safe-example');
+  const status = $('sample-status');
+  const request = ++sampleVersion;
+  sampleOpening = true;
+  button.setAttribute('aria-disabled', 'true');
+  button.textContent = 'Opening sample…';
+  status.textContent = 'Opening sample…';
+  try {
+    const result = await api.openResource('example');
+    if (!result?.opened) throw new Error('Sample open refused');
+    if (request === sampleVersion) {
+      status.textContent = 'If the sample opens, save it and choose it here.';
+    }
+  } catch {
+    if (request === sampleVersion) {
+      status.textContent = 'Couldn’t open the sample. Try Open sample file again, or choose your own Evernote export.';
+    }
+  } finally {
+    sampleOpening = false;
+    button.setAttribute('aria-disabled', 'false');
+    button.textContent = 'Open sample file';
+  }
+});
 document.querySelectorAll('[data-resource]').forEach((button) => {
   button.addEventListener('click', () => api.openResource(button.dataset.resource));
 });

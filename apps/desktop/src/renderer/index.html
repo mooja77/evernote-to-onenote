@@ -62,11 +62,12 @@
         <li>Right-click the notebook you want to move and choose <strong>Export</strong>.</li>
         <li>Choose <strong>ENEX (.enex)</strong>, then save the file to your Desktop or another folder you can find.</li>
       </ol>
-      <p class="hint">Have the file already? Choose it below. For a practice run, get the example.</p>
+      <p class="hint">Have the file already? Choose it below. For a practice run, open the sample separately, save it and choose it here.</p>
       <div class="row">
         <button class="btn-primary big" id="btn-pick">Choose Evernote file</button>
-        <button class="btn-outline" id="btn-safe-example" type="button">Get safe example</button>
+        <button class="btn-outline" id="btn-safe-example" type="button">Open sample file</button>
       </div>
+      <p class="hint" id="sample-status" role="status"></p>
       <div class="file-chosen" id="file-chosen" hidden>
         <span class="file-check" aria-hidden="true">&#10003;</span><span id="file-name"></span>
       </div>
@@ -113,7 +114,7 @@
           <input type="text" id="new-section-name" placeholder="New section name" maxlength="50" aria-label="New section name" />
           <button class="btn-outline" id="btn-create-section" type="button">Create</button>
         </div>
-        <div class="hint" id="new-section-msg" hidden></div>
+        <div class="hint" id="new-section-msg" role="status" hidden></div>
       </div>
 
       <div class="error-box" id="section-error" hidden></div>

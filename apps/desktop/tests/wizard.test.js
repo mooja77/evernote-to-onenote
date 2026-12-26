@@ -15,6 +15,8 @@ function startWizard(overrides = {}) {
     match[2], element(match[0].includes(' hidden'), match[0].includes(' disabled')),
   ]));
   let progress;
+  let focused;
+  for (const el of elements.values()) el.focus = () => { focused = el; };
   const api = {
     authStatus: async () => ({ signedIn: false }),
     signIn: async () => ({ signedIn: true, account: { name: 'Test account' } }),
@@ -27,12 +29,13 @@ function startWizard(overrides = {}) {
   vm.runInNewContext(script, {
     api,
     document: {
+      get activeElement() { return focused; },
       getElementById: (id) => elements.get(id),
       querySelectorAll: () => [],
       createElement: () => element(),
     },
   });
-  return { elements, click: (id) => elements.get(id).click(), progress: (event) => progress(event) };
+  return { elements, focused: () => focused, click: (id) => elements.get(id).click(), progress: (event) => progress(event) };
 }
 
 function element(hidden = false, disabled = false) {
@@ -54,7 +57,9 @@ function element(hidden = false, disabled = false) {
     addEventListener(name, fn) { events[name] = fn; },
     click() { if (!this.disabled) return events.click?.(); },
     change() { return events.change?.(); },
+    input() { return events.input?.(); },
     contains(node) { return this.children.some((child) => child === node || child.contains(node)); },
+    scrollIntoView() {},
     focus() {},
   };
 }
@@ -325,6 +330,121 @@ test('returning waits for the old notebook load before fetching for the new view
   assert.equal(loads, 2);
   assert.equal(wizard.elements.get('section-error').hidden, true);
   assert.equal(wizard.elements.get('notebooks').hidden, false);
+});
+
+test('sample opening leaves the file and focus alone and gives inline recovery', async () => {
+  let reject, requests = 0;
+  const wizard = startWizard({ openResource: (key) => {
+    assert.equal(key, 'example');
+    requests++;
+    return new Promise((resolve, refuse) => { reject = refuse; });
+  } });
+  const button = wizard.elements.get('btn-safe-example');
+  button.focus();
+  const first = wizard.click('btn-safe-example');
+  const second = wizard.click('btn-safe-example');
+  reject(new Error('refused'));
+  await Promise.allSettled([first, second]);
+  assert.equal(requests, 1);
+  assert.equal(wizard.focused(), button);
+  assert.match(wizard.elements.get('sample-status')?.textContent || '', /Couldn.t open the sample/);
+
+  const late = wizard.click('btn-safe-example');
+  assert.equal(button.textContent, 'Opening sample…');
+  await wizard.click('btn-pick');
+  await wizard.click('btn-file-next');
+  reject(new Error('late'));
+  await late;
+  assert.equal(wizard.elements.get('file-name').textContent, 'example.enex (1 KB)');
+  assert.equal(wizard.elements.get('step-signin').hidden, false);
+  assert.equal(wizard.elements.get('sample-status').textContent, '');
+});
+
+async function sectionWizard(createSection) {
+  let loads = 0;
+  const wizard = startWizard({
+    authStatus: async () => ({ signedIn: true, account: { name: 'Test account' } }),
+    listNotebooks: async () => {
+      loads++;
+      return [{ id: 'nb', name: 'Notebook', sections: [
+        { id: 'existing', name: 'Existing' }, { id: 'created', name: 'Section A' },
+      ] }];
+    },
+    createSection,
+  });
+  await wizard.click('btn-pick');
+  await wizard.click('btn-file-next');
+  await wizard.click('btn-new-section-toggle');
+  const get = (id) => wizard.elements.get(id);
+  get('new-section-notebook').value = 'nb';
+  get('new-section-name').value = 'Section A';
+  return { ...wizard, get, loads: () => loads };
+}
+
+test('a late create preserves a newer name, notebook, destination and focus', async () => {
+  let finish;
+  const w = await sectionWizard(() => new Promise(resolve => { finish = resolve; }));
+  const pending = w.click('btn-create-section');
+  w.get('new-section-name').value = 'Section B';
+  w.get('new-section-name').input();
+  w.get('new-section-notebook').value = 'other';
+  w.get('new-section-notebook').change();
+  w.get('notebooks').children[0].children[1].children[0].children[0].change();
+  w.get('new-section-name').focus();
+  finish({ id: 'created' });
+  await pending;
+  assert.equal(w.get('new-section-name').value, 'Section B');
+  assert.equal(w.get('new-section-notebook').value, 'other');
+  assert.equal(w.focused(), w.get('new-section-name'));
+  assert.equal(w.loads(), 1);
+  assert.match(w.get('dest-summary').textContent, /Existing/);
+  assert.equal(w.get('new-section-msg').hidden, true);
+});
+
+test('a create resolved after Back leaves the file step and newer name alone', async () => {
+  let finish;
+  const w = await sectionWizard(() => new Promise(resolve => { finish = resolve; }));
+  const pending = w.click('btn-create-section');
+  w.get('new-section-name').value = 'Section B';
+  await w.click('btn-section-back');
+  finish({ id: 'created' });
+  await pending;
+  assert.equal(w.get('step-file').hidden, false);
+  assert.equal(w.get('new-section-name').value, 'Section B');
+  assert.equal(w.loads(), 1);
+});
+
+test('create distinguishes refusal and uncertainty, then selects confirmed unchanged draft', async () => {
+  const cases = [
+    [async () => ({ refused: true }), 'Couldn’t create the section. Check the notebook and try again.'],
+    [async () => { throw new Error('lost'); }, 'Click Refresh and check whether the section was created before trying again.'],
+  ];
+  for (const [result, message] of cases) {
+    const w = await sectionWizard(result);
+    await w.click('btn-create-section');
+    assert.equal(w.get('new-section-name').value, 'Section A');
+    assert.equal(w.get('new-section-msg').textContent, message);
+  }
+  const w = await sectionWizard(async () => ({ id: 'created' }));
+  const button = w.get('btn-create-section');
+  button.focus();
+  await w.click('btn-create-section');
+  assert.equal(w.get('new-section-name').value, '');
+  assert.equal(w.focused(), button);
+  assert.match(w.get('dest-summary').textContent, /Section A/);
+  assert.equal(w.get('step-section').hidden, false);
+});
+
+test('finding an existing section leaves no new-section claim on a newer draft', async () => {
+  let finish;
+  const w = await sectionWizard(() => new Promise(resolve => { finish = resolve; }));
+  const pending = w.click('btn-create-section');
+  w.get('new-section-name').value = 'Section B';
+  w.get('new-section-name').input();
+  finish({ id: 'existing', alreadyExists: true });
+  await pending;
+  assert.equal(w.get('new-section-name').value, 'Section B');
+  assert.equal(w.get('new-section-msg').hidden, true);
 });
 
 test('Stop waiting still shows the account if sign-in completes', async () => {
