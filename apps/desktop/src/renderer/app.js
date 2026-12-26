@@ -4,7 +4,7 @@
 // (see preload.js). No Node, no network here.
 
 const $ = (id) => document.getElementById(id);
-const STEPS = { 1: 'step-signin', 2: 'step-file', 3: 'step-section', 4: 'step-import', 5: 'step-done' };
+const STEPS = { 1: 'step-file', 2: 'step-signin', 3: 'step-section', 4: 'step-import', 5: 'step-done' };
 
 const state = { enexPath: null, enexName: null, sectionId: null, sectionLabel: null, total: 0 };
 let signedIn = false;
@@ -97,6 +97,7 @@ let signInAttempt = 0;
 
 function resetSignInUi() {
   $('btn-signin').disabled = false;
+  $('btn-signin-back').disabled = false;
   $('btn-signin').textContent = 'Sign in with Microsoft';
   $('signin-wait').hidden = true;
 }
@@ -105,6 +106,7 @@ $('btn-signin').addEventListener('click', async () => {
   const attempt = ++signInAttempt;
   showError('signin-error', '');
   $('btn-signin').disabled = true;
+  $('btn-signin-back').disabled = true;
   $('btn-signin').textContent = 'Signing in…';
   $('signin-wait').hidden = false;
   try {
@@ -112,7 +114,8 @@ $('btn-signin').addEventListener('click', async () => {
     if (attempt !== signInAttempt) return; // cancelled or superseded
     if (res && res.signedIn) {
       setAccount(res.account);
-      goStep(2);
+      goStep(3);
+      await loadNotebooks();
     } else {
       showError('signin-error', friendlyError(res && res.error, 'signin'));
     }
@@ -130,22 +133,26 @@ $('btn-signin-cancel').addEventListener('click', () => {
   showError('signin-error', '');
 });
 
+$('btn-signin-back').addEventListener('click', () => goStep(1));
+
 $('btn-signout').addEventListener('click', async () => {
-  try { await api.signOut(); } catch { /* ignore */ }
+  try { await api.signOut(); } catch { return; }
   setAccount(null);
-  state.enexPath = null;
-  state.enexName = null;
   state.sectionId = null;
-  $('file-chosen').hidden = true;
-  $('file-name').textContent = '';
-  $('btn-file-next').disabled = true;
-  goStep(1);
+  goStep(state.enexPath ? 2 : 1);
 });
 
 // ── Step 2: choose file ────────────────────────────────────────────────
 
 $('btn-pick').addEventListener('click', async () => {
-  const file = await api.pickEnex();
+  showError('file-error', '');
+  let file;
+  try {
+    file = await api.pickEnex();
+  } catch {
+    showError('file-error', 'The file picker could not open. Choose the file again.');
+    return;
+  }
   if (!file) return;
   state.enexPath = file.path;
   state.enexName = file.name;
@@ -154,7 +161,24 @@ $('btn-pick').addEventListener('click', async () => {
   $('btn-file-next').disabled = false;
 });
 
-$('btn-file-next').addEventListener('click', () => { goStep(3); loadNotebooks(); });
+$('btn-file-next').addEventListener('click', async () => {
+  if (!signedIn) {
+    $('btn-file-next').disabled = true;
+    $('btn-file-next').textContent = 'Checking Microsoft sign-in…';
+    try {
+      const session = await api.authStatus();
+      if (session?.signedIn) setAccount(session.account);
+    } catch { /* the sign-in screen can still recover */ }
+    $('btn-file-next').textContent = 'Next';
+    $('btn-file-next').disabled = false;
+  }
+  if (signedIn) {
+    goStep(3);
+    await loadNotebooks();
+  } else {
+    goStep(2);
+  }
+});
 
 // ── Step 3: pick section ───────────────────────────────────────────────
 
@@ -320,7 +344,7 @@ $('btn-create-section').addEventListener('click', async () => {
   }
 });
 
-$('btn-section-back').addEventListener('click', () => goStep(2));
+$('btn-section-back').addEventListener('click', () => goStep(1));
 $('btn-section-refresh').addEventListener('click', () => loadNotebooks());
 $('btn-start').addEventListener('click', () => { goStep(4); startImport(false); });
 
@@ -483,7 +507,7 @@ $('btn-again').addEventListener('click', () => {
   $('file-chosen').hidden = true;
   $('file-name').textContent = '';
   $('btn-file-next').disabled = true;
-  goStep(2);
+  goStep(1);
 });
 
 // ── Help and experienced-user fast path ────────────────────────────────
@@ -496,16 +520,4 @@ document.querySelectorAll('[data-resource]').forEach((button) => {
 
 // ── Boot ───────────────────────────────────────────────────────────────
 
-(async function boot() {
-  // Don't flash the sign-in card on every launch: decide the first step
-  // only after the saved-session check has resolved.
-  try {
-    const st = await api.authStatus();
-    if (st && st.signedIn) {
-      setAccount(st.account);
-      goStep(2);
-      return;
-    }
-  } catch { /* fall through to sign-in */ }
-  goStep(1);
-})();
+goStep(1);

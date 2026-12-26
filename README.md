@@ -24,8 +24,8 @@ export one notebook as an **ENEX** file, and save it somewhere you can find it.
 
 In Evernote to OneNote:
 
-1. Sign in to the Microsoft account that owns the target OneNote.
-2. Choose one Evernote `.enex` export.
+1. Choose the Evernote file you saved.
+2. Sign in to the Microsoft account where you want the notes to appear.
 3. Choose the OneNote section.
 4. Start the import.
 5. Open OneNote and check the result.

@@ -126,6 +126,7 @@ ipcMain.handle('app:openOneNote', async () => {
 // from the renderer. This keeps the sandboxed help surface useful without
 // turning it into a general-purpose navigation bridge.
 const RESOURCE_URLS = Object.freeze({
+  exportGuide: 'https://help.evernote.com/hc/en-us/articles/209005557-Export-Notes-and-Notebooks-as-ENEX-or-HTML',
   help: 'https://github.com/mooja77/evernote-to-onenote/blob/main/docs/HELP.md',
   cli: 'https://github.com/mooja77/evernote-to-onenote/tree/main/packages/cli#readme',
   example: 'https://raw.githubusercontent.com/mooja77/evernote-to-onenote/main/examples/safe-example.enex',
