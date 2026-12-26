@@ -146,19 +146,33 @@ test('renaming an export keeps verified pages and uncertain writes in the same j
   assert.deepEqual([retry.imported, retry.skipped, retry.failed, writes], [0, 2, 1, 3]);
 });
 
-test('different content in a same-named export is copied even when title and date match', async (t) => {
+test('a different export holds matching notes for review and copies only the notes chosen', async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'e2o-different-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const name = path.basename(SAMPLE_ENEX);
   const changed = path.join(temp, name);
   const original = fs.readFileSync(SAMPLE_ENEX, 'utf8');
-  const altered = original.replace(/<en-note>/, '<en-note><p>A different note body</p>');
+  const altered = original.replace(/<en-note>/, '<en-note><p>A different note body</p>')
+    .replace('20260115T160000Z', '20261101T120000Z');
   assert.notEqual(altered, original);
   fs.writeFileSync(changed, altered);
   const args = { sectionId: 'target', client: fakeClient(), verifyRecordedPage: async () => 'exists' };
   await runImport({ ...args, enexPath: SAMPLE_ENEX });
   const result = await runImport({ ...args, enexPath: changed });
-  assert.deepEqual([result.imported, result.skipped, result.failed], [1, 2, 0]);
+  assert.deepEqual([result.imported, result.skipped, result.failed], [1, 0, 2]);
+  assert.ok(result.errors.every(({ copyKey }) => typeof copyKey === 'string'));
+  const [first, second] = result.errors;
+  const approved = await runImport({ ...args, enexPath: changed, copyKey: first.copyKey });
+  assert.deepEqual([approved.imported, approved.skipped, approved.failed], [1, 1, 1]);
+  assert.equal(approved.errors[0].copyKey, second.copyKey);
+
+  const changedAgain = path.join(temp, 'changed-again.enex');
+  fs.writeFileSync(changedAgain, altered.replace('</en-export>', '\n</en-export>'));
+  const staleApproval = await runImport({ ...args, enexPath: changedAgain, copyKey: second.copyKey });
+  assert.deepEqual([staleApproval.imported, staleApproval.skipped, staleApproval.failed], [0, 0, 3]);
+
+  const otherDestination = await runImport({ ...args, enexPath: changed, sectionId: 'other' });
+  assert.deepEqual([otherDestination.imported, otherDestination.skipped, otherDestination.failed], [3, 0, 0]);
 });
 
 test('older completed and pending records require a OneNote check even with a different filename', async () => {
@@ -177,4 +191,24 @@ test('older completed and pending records require a OneNote check even with a di
   });
   assert.deepEqual([result.imported, result.skipped, result.failed], [1, 0, 2]);
   assert.ok(result.errors.every(({ message }) => /older import history/.test(message)));
+});
+
+test('content-only desktop history cannot verify a note from a specific export', async () => {
+  const { createHash } = require('node:crypto');
+  const { parseEnexFile } = require('evernote-onenote-engine');
+  const [{ resources, updated, ...note }] = await parseEnexFile(SAMPLE_ENEX);
+  const hash = createHash('sha256').update(JSON.stringify(note));
+  for (const resource of resources) {
+    hash.update(JSON.stringify([resource.mime, resource.fileName]));
+    hash.update(createHash('sha256').update(resource.data, 'base64').digest());
+  }
+  const scope = 'desktop-v2:"target"';
+  const imported = { [scope + ':' + hash.digest('hex') + ':1']: { onenote_page_id: 'p-old' } };
+  fs.writeFileSync(TMP_PROGRESS, JSON.stringify({ version: 2, files: { [scope]: { imported } } }));
+  const result = await runImport({
+    enexPath: SAMPLE_ENEX, sectionId: 'target', client: fakeClient(),
+    verifyRecordedPage: async () => assert.fail('content-only history is ambiguous'),
+  });
+  assert.deepEqual([result.imported, result.skipped, result.failed], [2, 0, 1]);
+  assert.ok(result.errors[0].copyKey);
 });

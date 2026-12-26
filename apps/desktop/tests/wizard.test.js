@@ -116,3 +116,31 @@ test('progress counts completed notes and a stopped import can continue in the s
   assert.match(elements.get('done-error-list').children[5].textContent, /Problem 5.*attachment/);
   assert.equal(elements.get('btn-retry').hidden, false);
 });
+
+test('choosing a matching note copies only that note in the current export and section', async () => {
+  const calls = [];
+  const { elements, click } = startWizard({
+    authStatus: async () => ({ signedIn: true, account: { name: 'Test account' } }),
+    listNotebooks: async () => [{ id: 'nb', name: 'Notebook', sections: [{ id: 'sec', name: 'Section' }] }],
+    startImport: async (args) => {
+      calls.push({ ...args });
+      return { ok: true, summary: { total: 1, imported: 0, skipped: 0, failed: 1, errors: [{
+        index: 1, title: 'Matching note', message: 'This note matches a page from another export.',
+        copyKey: 'specific-export-section-note',
+      }] } };
+    },
+  });
+  await click('btn-pick');
+  await click('btn-file-next');
+  elements.get('notebooks').children[0].children[1].children[0].children[0].change();
+  await click('btn-start');
+  assert.equal(elements.get('done-error-details').open, true);
+  assert.equal(elements.get('btn-open-onenote').hidden, false);
+  const choice = elements.get('done-error-list').children[0].children[1];
+  assert.equal(choice.textContent, 'Copy this note');
+  await choice.click();
+  assert.deepEqual(calls, [
+    { enexPath: 'example.enex', sectionId: 'sec' },
+    { enexPath: 'example.enex', sectionId: 'sec', copyKey: 'specific-export-section-note' },
+  ]);
+});

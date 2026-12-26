@@ -222,7 +222,7 @@ function markAttachmentCompleted(progress, filename, noteKey, hash) {
 //               auth was cascading-failing; treating AuthError as "missing"
 //               generated 146 unnecessary duplicate-attempt POSTs that all
 //               also failed. When we can't verify, assume exists and skip.
-async function verifyImport(progress, filename, noteKey, client) {
+async function verifyImport(progress, filename, noteKey, client, expectedSectionId) {
   if (!isImported(progress, filename, noteKey)) return 'missing';
   const entry = progress.files[filename].imported[noteKey];
   const pageId = entry && entry.onenote_page_id;
@@ -236,7 +236,11 @@ async function verifyImport(progress, filename, noteKey, client) {
         headers: { Authorization: `Bearer ${token}` },
         signal: controller.signal,
       });
-      if (res.ok) return 'exists';
+      if (res.ok) {
+        if (expectedSectionId == null) return 'exists';
+        const page = await res.json();
+        return page?.parentSection?.id === expectedSectionId ? 'exists' : 'unknown';
+      }
       if (res.status === 404) return 'missing';
       // 401, 403, 429, 5xx — unknown state. Don't re-import.
       return 'unknown';

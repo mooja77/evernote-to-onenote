@@ -17,7 +17,7 @@ const {
   OneNoteClient,
 } = require('evernote-onenote-engine');
 
-function noteKeys(section, notes) {
+function noteKeys(exportPrefix, notes) {
   const occurrences = new Map();
   return notes.map(({ resources, updated, ...note }) => {
     // The edit timestamp alone does not change anything sent to OneNote.
@@ -29,7 +29,7 @@ function noteKeys(section, notes) {
     const fingerprint = hash.digest('hex');
     const occurrence = (occurrences.get(fingerprint) || 0) + 1;
     occurrences.set(fingerprint, occurrence);
-    return `${section}:${fingerprint}:${occurrence}`;
+    return `${exportPrefix}${fingerprint}:${occurrence}`;
   });
 }
 
@@ -49,6 +49,19 @@ function legacyNotes(progress, pending, sectionId) {
   return matches;
 }
 
+// Index content from older or different exports for review. Only this
+// exact export can prove that a page belongs to a particular source note.
+function otherFingerprints(keys, exportPrefix, section, oldSection) {
+  const fingerprints = new Set();
+  for (const key of keys) {
+    if (key.startsWith(exportPrefix)) continue;
+    if (!key.startsWith(section + ':') && !key.startsWith(oldSection + ':')) continue;
+    const match = /:([0-9a-f]{64}):\d+$/.exec(key);
+    if (match) fingerprints.add(match[1]);
+  }
+  return fingerprints;
+}
+
 /**
  * Import one .enex file into one existing OneNote section.
  *
@@ -59,12 +72,13 @@ function legacyNotes(progress, pending, sectionId) {
  * @param {Function} [opts.onProgress]  receives structured progress events
  * @param {Function} [opts.shouldCancel] () => boolean, checked between notes
  * @param {object}   [opts.client]      optional pre-built OneNoteClient (for tests)
+ * @param {string}   [opts.copyKey] an explicitly approved note from a matching export
  * @param {Function} [opts.verifyRecordedPage] one recorded page check (replaceable in tests)
  * @returns {Promise<{total,imported,skipped,failed,cancelled,errors}>}
  */
 async function runImport({
   enexPath, sectionId, getToken, onProgress, shouldCancel,
-  client = null, verifyRecordedPage = verifyImport,
+  client = null, copyKey, verifyRecordedPage = verifyImport,
 }) {
   const emit = (e) => {
     if (typeof onProgress === 'function') {
@@ -74,12 +88,22 @@ async function runImport({
   const filename = path.basename(enexPath);
 
   emit({ phase: 'parsing', file: filename });
-  const notes = await parseEnexFile(enexPath);
+  let exportHash;
+  const notes = await parseEnexFile(enexPath, {
+    onSource: (xml) => { exportHash = createHash('sha256').update(xml).digest('hex'); },
+  });
   const total = notes.length;
   const progress = loadProgress({ strict: true });
   const pending = progress.pendingDesktopPages ??= {};
-  const section = `desktop-v2:${JSON.stringify(sectionId)}`;
-  const keys = noteKeys(section, notes);
+  const section = `desktop-v3:${JSON.stringify(sectionId)}`;
+  const oldSection = `desktop-v2:${JSON.stringify(sectionId)}`;
+  const exportPrefix = `${section}:${exportHash}:`;
+  const keys = noteKeys(exportPrefix, notes);
+  const completedElsewhere = otherFingerprints([
+    ...Object.keys(progress.files[section]?.imported || {}),
+    ...Object.keys(progress.files[oldSection]?.imported || {}),
+  ], exportPrefix, section, oldSection);
+  const pendingElsewhere = otherFingerprints(Object.keys(pending), exportPrefix, section, oldSection);
   const oldNotes = legacyNotes(progress, pending, sectionId);
   const review = new Set(notes.flatMap((note, i) =>
     oldNotes.has(`${note.title || 'Untitled'}::${note.created || ''}`) ? [keys[i]] : []));
@@ -88,6 +112,7 @@ async function runImport({
   emit({ phase: 'start', total });
 
   const errors = [];
+  const copyChoices = new Set();
   let unverified = 0;
   const uncertain = () => new Error('OneNote page outcome is unknown. Check the destination before retrying.');
 
@@ -116,10 +141,15 @@ async function runImport({
     isImported: (ledger, _filename, key) =>
       !Object.hasOwn(pending, key) && isImported(ledger, section, key),
     verifyImport: (ledger, _filename, key, graph) =>
-      verifyRecordedPage(ledger, section, key, graph),
+      verifyRecordedPage(ledger, section, key, graph, sectionId),
     beforePageWrite: async (key, write) => {
-      if (Object.hasOwn(pending, key)) throw uncertain();
+      const fingerprint = key.slice(exportPrefix.length).split(':', 1)[0];
+      if (Object.hasOwn(pending, key) || pendingElsewhere.has(fingerprint)) throw uncertain();
       if (review.has(key)) throw new Error('This note matches older import history. Check it in OneNote.');
+      if (completedElsewhere.has(fingerprint) && key !== copyKey) {
+        copyChoices.add(key);
+        throw new Error('This note matches a page from another export or older import history.');
+      }
       pending[key] = true;
       try {
         saveProgress(progress);
@@ -154,7 +184,9 @@ async function runImport({
         const failedVerification = e.reason === 'verify-inconclusive';
         if (failedVerification) unverified++;
         const message = failedVerification ? 'Recorded page could not be checked.' : e.message;
-        errors.push({ title: e.title, index: current, message });
+        const error = { title: e.title, index: current, message };
+        if (copyChoices.has(keys[e.index])) error.copyKey = keys[e.index];
+        errors.push(error);
         emit({ phase: 'note', current, total, title: e.title, status: 'failed', error: message });
       }
     },

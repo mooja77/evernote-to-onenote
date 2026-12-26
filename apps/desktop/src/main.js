@@ -265,6 +265,7 @@ ipcMain.handle('import:start', async (event, args = {}) => {
     const summary = await runImport({
       enexPath,
       sectionId,
+      copyKey: typeof args.copyKey === 'string' ? args.copyKey : undefined,
       getToken,
       shouldCancel: () => importCancelRequested,
       onProgress: (evt) => {

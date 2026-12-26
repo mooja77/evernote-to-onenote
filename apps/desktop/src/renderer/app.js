@@ -45,6 +45,9 @@ function friendlyError(raw, context) {
   if (s.includes('page outcome is unknown')) {
     return 'OneNote may already have this page. Open the destination and check. If it is missing, export just this note and import it into a new section.';
   }
+  if (s.includes('matches a page from another export')) {
+    return 'Check the destination in OneNote. Choose Copy this note if you want a separate page.';
+  }
   if (s.includes('older import history')) {
     return 'Open the destination and check this note. If it is missing, export just this note and import it into a new section.';
   }
@@ -471,7 +474,7 @@ $('btn-cancel').addEventListener('click', async () => {
   }
 });
 
-async function startImport() {
+async function startImport(copyKey) {
   goStep(4);
   counts = { imported: 0, skipped: 0, failed: 0 };
   $('progress-fill').style.width = '0%';
@@ -485,7 +488,9 @@ async function startImport() {
 
   let result;
   try {
-    result = await api.startImport({ enexPath: state.enexPath, sectionId: state.sectionId });
+    const args = { enexPath: state.enexPath, sectionId: state.sectionId };
+    if (typeof copyKey === 'string') args.copyKey = copyKey;
+    result = await api.startImport(args);
   } catch (err) {
     result = { ok: false, error: err.message };
   }
@@ -523,7 +528,7 @@ function showDone(result) {
       number.format(summary.failed) + ' need attention · ' +
       number.format(summary.total) + ' in the file';
     const needsPageCheck = summary.errors?.some((error) =>
-      /page outcome is unknown|recorded page could not be checked|older import history/i.test(error.message));
+      error.copyKey || /page outcome is unknown|recorded page could not be checked|older import history/i.test(error.message));
     $('btn-open-onenote').hidden = !(summary.imported || summary.skipped || needsPageCheck);
     $('btn-retry').hidden = !(summary.cancelled || summary.failed);
     $('btn-retry').textContent = summary.cancelled ? 'Continue import' : 'Retry unfinished notes';
@@ -533,9 +538,19 @@ function showDone(result) {
         const item = document.createElement('li');
         item.textContent = error.title + (error.index ? ' (note ' + number.format(error.index) + ')' : '') +
           '. ' + friendlyError(error.message, 'note');
+        if (error.copyKey) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'btn-secondary';
+          button.textContent = 'Copy this note';
+          button.setAttribute('aria-label', 'Copy this note: ' + error.title + ', note ' + error.index);
+          button.addEventListener('click', () => startImport(error.copyKey));
+          item.append(' ', button);
+        }
         $('done-error-list').appendChild(item);
       }
       $('done-error-details').hidden = false;
+      $('done-error-details').open = summary.errors.some((error) => error.copyKey);
     }
   }
   goStep(5);
