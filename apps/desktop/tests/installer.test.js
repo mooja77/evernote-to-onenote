@@ -24,3 +24,13 @@ test('Windows build and README agree on the primary installer and separate porta
     assert.ok(readme.includes(`releases/latest/download/${filename}`));
   }
 });
+
+test('setup never runs a wizard-era uninstaller or recursively clears an install folder', () => {
+  assert.ok(build.nsis.script);
+  const script = fs.readFileSync(path.resolve(__dirname, '..', build.nsis.script), 'utf8');
+  assert.match(script, /EvernoteToOneNote-Windows/);
+  assert.match(script, /CheckOwnership/);
+  assert.match(script, /!insertmacro RemovePayload/);
+  assert.doesNotMatch(script, /RMDir\s+\/r|uninstallOldVersion/);
+  assert.match(script, /ExecShell "open" "\$INSTDIR\\\$\{PRODUCT_FILENAME\}\.exe"/);
+});

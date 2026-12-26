@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win --publish never",
+    "dist": "electron-builder --win --x64 --publish never",
     "test": "node ../../scripts/run-tests.mjs"
   },
   "dependencies": {
@@ -28,6 +28,7 @@
     "appId": "com.jmsdevlab.evernote-to-onenote",
     "productName": "Evernote to OneNote",
     "npmRebuild": false,
+    "afterPack": "windows/installer-files.cjs",
     "files": [
       "src/**/*",
       "package.json"
@@ -38,6 +39,7 @@
     },
     "nsis": {
       "artifactName": "EvernoteToOneNote-Setup.${ext}",
+      "script": "windows/setup.nsi",
       "oneClick": true,
       "perMachine": false,
       "runAfterFinish": true,

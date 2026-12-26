@@ -31,7 +31,7 @@ In Evernote to OneNote:
 5. Open OneNote and check the result.
 
 Progress is saved after every successful note. If the import is interrupted, choose
-the same file and section again; verified pages are skipped. Practice first with the
+the export and the same section again. Renaming the file is fine. The app skips pages it can verify and shows older records that need a check in OneNote. Practice first with the
 [synthetic safe example](examples/safe-example.enex).
 
 - [Searchable help and recovery guide](docs/HELP.md)
@@ -46,7 +46,7 @@ the import history it saved there. If you previously installed the app for every
 on the computer, remove that copy first. Windows may ask an administrator to remove it.
 
 To remove the app, open **Start → Settings → Apps → Installed apps**, find
-**Evernote to OneNote**, and choose **Uninstall**. Setup keeps the app's local
+**Evernote to OneNote (Windows Setup)**, and choose **Uninstall**. Setup keeps the app's local
 import history and sign-in for a future reinstall. To clear the saved sign-in,
 sign out in the app before uninstalling. Your Evernote exports and OneNote pages
 stay where they are.
