@@ -45,6 +45,11 @@ Free OneDrive space, then retry. Finished notes remain recorded.
 
 Open **See notes that need attention** to find each note and what to do. After fixing the problem, choose **Retry unfinished notes**. Keep the original Evernote export until you've checked the pages in OneNote.
 
+If OneNote may already have the page, open the destination and check for the name shown.
+The app holds that note back on a retry. If the page is missing, export just that note from
+Evernote and import it into a new section. You can move the page to the original section
+in OneNote after checking it.
+
 ### Evernote v11 local-cache import does not work
 
 Evernote v11 no longer keeps the full note body in its local cache. Export `.enex` files and use `--batch` or the desktop app.

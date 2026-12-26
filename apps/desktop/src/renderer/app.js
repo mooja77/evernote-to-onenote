@@ -42,6 +42,18 @@ function showError(id, message) {
 // Turn a raw/technical error into something a non-technical user can act on.
 function friendlyError(raw, context) {
   const s = String(raw || '').toLowerCase();
+  if (s.includes('page outcome is unknown')) {
+    return 'OneNote may already have this page. Open the destination and check. If it is missing, export just this note and import it into a new section.';
+  }
+  if (s.includes('recorded page could not be checked')) {
+    return 'The app could not check this page in OneNote. Check your connection or sign in again, then retry.';
+  }
+  if (s.includes('could not save import progress')) {
+    return 'This computer could not save import progress. Free some space, then try again.';
+  }
+  if (s.includes('saved import history could not be read')) {
+    return 'The app could not read its saved import history. Check the destination for pages already added before importing any more notes.';
+  }
   if (s.includes('not signed in') || /\b401\b|authentication failed/.test(s)) {
     return 'Sign in to Microsoft again, then return to this file and section.';
   }
@@ -418,7 +430,10 @@ let counts;
 const number = new Intl.NumberFormat();
 
 api.onImportProgress((evt) => {
-  if (evt.phase === 'parsing') {
+  if (evt.phase === 'stopping') {
+    $('btn-cancel').disabled = true;
+    $('btn-cancel').textContent = 'Stopping after this note…';
+  } else if (evt.phase === 'parsing') {
     $('progress-line').textContent = 'Reading ' + evt.file + '…';
   } else if (evt.phase === 'start') {
     $('progress-line').textContent = '0 of ' + number.format(evt.total) + ' notes checked';
@@ -504,7 +519,9 @@ function showDone(result) {
       number.format(summary.skipped) + ' already recorded · ' +
       number.format(summary.failed) + ' need attention · ' +
       number.format(summary.total) + ' in the file';
-    $('btn-open-onenote').hidden = !(summary.imported || summary.skipped);
+    const needsPageCheck = summary.errors?.some((error) =>
+      /page outcome is unknown|recorded page could not be checked/i.test(error.message));
+    $('btn-open-onenote').hidden = !(summary.imported || summary.skipped || needsPageCheck);
     $('btn-retry').hidden = !(summary.cancelled || summary.failed);
     $('btn-retry').textContent = summary.cancelled ? 'Continue import' : 'Retry unfinished notes';
     if (summary.errors?.length) {

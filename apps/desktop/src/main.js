@@ -8,6 +8,11 @@ const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  return;
+}
+
 // The engine reads these env vars at require-time to decide where to keep the
 // MSAL token cache and the resume ledger — so they MUST be set before any
 // engine module is required below. userData = %APPDATA%/Evernote to OneNote.
@@ -23,6 +28,7 @@ const { runImport } = require('./import-runner');
 let mainWindow = null;
 let importCancelRequested = false;
 let importing = false;
+let closeAfterImport = false;
 const sectionLinks = new Map();
 
 function assertTrustedRenderer(event) {
@@ -60,6 +66,8 @@ function createWindow() {
   // Guard against closing the window mid-import.
   mainWindow.on('close', (e) => {
     if (!importing) return;
+    e.preventDefault();
+    if (closeAfterImport) return;
     const choice = dialog.showMessageBoxSync(mainWindow, {
       type: 'question',
       buttons: ['Keep importing', 'Stop and close'],
@@ -67,12 +75,21 @@ function createWindow() {
       cancelId: 0,
       title: 'Import in progress',
       message: 'An import is still running.',
-      detail: 'If you close now the import stops. You can run it again later — notes already imported are skipped.',
+      detail: 'The app will finish the current note before closing. To continue later, choose the same file and section.',
     });
-    if (choice === 0) e.preventDefault();
+    if (choice === 1) {
+      closeAfterImport = true;
+      importCancelRequested = true;
+      mainWindow.webContents.send('import:progress', { phase: 'stopping' });
+    }
   });
   mainWindow.on('closed', () => { mainWindow = null; });
 }
+
+app.on('second-instance', () => {
+  if (mainWindow?.isMinimized()) mainWindow.restore();
+  mainWindow?.focus();
+});
 
 app.whenReady().then(() => {
   createWindow();
@@ -245,6 +262,10 @@ ipcMain.handle('import:start', async (event, args = {}) => {
     return { ok: false, error: err.message };
   } finally {
     importing = false;
+    if (closeAfterImport) {
+      closeAfterImport = false;
+      mainWindow?.close();
+    }
   }
 });
 
