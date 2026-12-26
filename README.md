@@ -42,8 +42,8 @@ the export and the same section again. Renaming the file is fine. The app skips 
 
 To update, finish or stop your import, close the app, then download and run the
 latest setup from this page. Use the same Windows account so the app can pick up
-the import history it saved there. If you previously installed the app for everyone
-on the computer, remove that copy first. Windows may ask an administrator to remove it.
+the import history it saved there. You can leave the older copy installed.
+If you remove it later, move any saved ENEX exports out of its installation folder before uninstalling it.
 
 To remove the app, open **Start → Settings → Apps → Installed apps**, find
 **Evernote to OneNote (Windows Setup)**, and choose **Uninstall**. Setup keeps the app's local

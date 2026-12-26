@@ -30,3 +30,10 @@ test('destination is spelled out (account, file, notebook, section) before Start
   assert.match(js, /state\.sectionLabel/);
   assert.match(js, /'dest-summary'/);
 });
+
+test('upgrading keeps the old copy in place and protects exports before later removal', () => {
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /You can leave the older copy installed/);
+  assert.match(readme, /move any saved ENEX exports out of its installation folder before uninstalling it/);
+  assert.doesNotMatch(readme, /remove that copy first/i);
+});
