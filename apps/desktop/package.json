@@ -46,6 +46,7 @@
       "script": "windows/setup.nsi",
       "oneClick": true,
       "perMachine": false,
+      "packElevateHelper": false,
       "runAfterFinish": true,
       "createStartMenuShortcut": true,
       "deleteAppDataOnUninstall": false

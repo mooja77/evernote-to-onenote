@@ -9,6 +9,7 @@ const { build } = require('../package.json');
 test('Windows setup uses one-click per-user installation and keeps saved progress', () => {
   assert.equal(build.nsis.oneClick, true);
   assert.equal(build.nsis.perMachine, false);
+  assert.equal(build.nsis.packElevateHelper, false);
   assert.equal(build.nsis.runAfterFinish, true);
   assert.equal(build.nsis.createStartMenuShortcut, true);
   assert.equal(build.nsis.deleteAppDataOnUninstall, false);
