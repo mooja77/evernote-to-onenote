@@ -99,6 +99,9 @@ async function runImport({
   const oldSection = `desktop-v2:${JSON.stringify(sectionId)}`;
   const exportPrefix = `${section}:${exportHash}:`;
   const keys = noteKeys(exportPrefix, notes);
+  if (copyKey && !keys.includes(copyKey)) {
+    throw new Error('The export changed since you checked this note. Start the import again to review this file.');
+  }
   const completedElsewhere = otherFingerprints([
     ...Object.keys(progress.files[section]?.imported || {}),
     ...Object.keys(progress.files[oldSection]?.imported || {}),

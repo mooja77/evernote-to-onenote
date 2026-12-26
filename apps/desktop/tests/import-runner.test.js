@@ -168,8 +168,10 @@ test('a different export holds matching notes for review and copies only the not
 
   const changedAgain = path.join(temp, 'changed-again.enex');
   fs.writeFileSync(changedAgain, altered.replace('</en-export>', '\n</en-export>'));
-  const staleApproval = await runImport({ ...args, enexPath: changedAgain, copyKey: second.copyKey });
-  assert.deepEqual([staleApproval.imported, staleApproval.skipped, staleApproval.failed], [0, 0, 3]);
+  await assert.rejects(runImport({ ...args, enexPath: changedAgain, copyKey: second.copyKey }),
+    /export changed since you checked this note/);
+  const retry = await runImport({ ...args, enexPath: changedAgain });
+  assert.deepEqual([retry.imported, retry.skipped, retry.failed], [0, 0, 3]);
 
   const otherDestination = await runImport({ ...args, enexPath: changed, sectionId: 'other' });
   assert.deepEqual([otherDestination.imported, otherDestination.skipped, otherDestination.failed], [3, 0, 0]);

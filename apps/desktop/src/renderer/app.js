@@ -42,6 +42,9 @@ function showError(id, message) {
 // Turn a raw/technical error into something a non-technical user can act on.
 function friendlyError(raw, context) {
   const s = String(raw || '').toLowerCase();
+  if (s.includes('export changed since you checked this note')) {
+    return 'The Evernote file changed. Start the import again to check the notes in this file.';
+  }
   if (s.includes('page outcome is unknown')) {
     return 'OneNote may already have this page. Open the destination and check. If it is missing, export just this note and import it into a new section.';
   }
