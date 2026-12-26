@@ -11,7 +11,7 @@ const html = fs.readFileSync(path.join(renderer, 'index.html'), 'utf8');
 const script = fs.readFileSync(path.join(renderer, 'app.js'), 'utf8');
 
 function startWizard(overrides = {}) {
-  const elements = new Map(Array.from(html.matchAll(/<([a-z]+)\b[^>]*\bid="([^"]+)"[^>]*>/g), (match) => [
+  const elements = new Map(Array.from(html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="([^"]+)"[^>]*>/g), (match) => [
     match[2], element(match[0].includes(' hidden'), match[0].includes(' disabled')),
   ]));
   let progress;
@@ -51,6 +51,7 @@ function element(hidden = false, disabled = false) {
     appendChild(child) { this.children.push(child); },
     addEventListener(name, fn) { events[name] = fn; },
     click() { if (!this.disabled) return events.click?.(); },
+    change() { return events.change?.(); },
     focus() {},
   };
 }
@@ -71,4 +72,47 @@ test('first launch starts with the Evernote file and asks for Microsoft sign-in 
   assert.equal(elements.get('step-signin').hidden, false);
   await click('btn-signin');
   assert.equal(elements.get('step-section').hidden, false);
+});
+
+test('progress counts completed notes and a stopped import can continue in the same section', async () => {
+  const calls = [];
+  let reads = 0;
+  let finish;
+  const { elements, click, progress } = startWizard({
+    authStatus: async () => ({ signedIn: true, account: { name: 'Test account' } }),
+    listNotebooks: async () => [{ id: 'nb', name: 'Notebook', sections: [{ id: 'sec', name: 'Section' }] }],
+    startImport: (args) => {
+      calls.push(args);
+      return new Promise((resolve) => { finish = resolve; });
+    },
+    openOneNote: async (sectionId) => { reads++; assert.equal(sectionId, 'sec'); },
+  });
+  await click('btn-pick');
+  await click('btn-file-next');
+  const notebook = elements.get('notebooks').children[0];
+  const radio = notebook.children[1].children[0].children[0];
+  radio.change();
+  const first = click('btn-start');
+  progress({ phase: 'start', total: 2500 });
+  progress({ phase: 'note', status: 'importing', current: 1, total: 2500, title: 'First note' });
+  assert.equal(elements.get('progress-line').textContent, '0 of 2,500 notes checked');
+  assert.equal(elements.get('progressbar').attributes['aria-valuenow'], '0');
+  progress({ phase: 'note', status: 'imported', current: 1, total: 2500, title: 'First note' });
+  assert.equal(elements.get('progress-line').textContent, '1 of 2,500 notes checked');
+  finish({ ok: true, summary: { total: 2500, imported: 1, skipped: 0, failed: 0, cancelled: true, errors: [] } });
+  await first;
+  assert.equal(elements.get('btn-retry').textContent, 'Continue import');
+  assert.equal(elements.get('btn-retry').hidden, false);
+  assert.match(elements.get('done-destination').textContent, /Notebook.*Section/);
+  await click('btn-open-onenote');
+  assert.equal(reads, 1);
+  const retry = click('btn-retry');
+  assert.equal(calls.length, 2);
+  assert.deepEqual({ ...calls[1] }, { enexPath: 'example.enex', sectionId: 'sec' });
+  finish({ ok: true, summary: { total: 2500, imported: 1, skipped: 1, failed: 6, cancelled: false,
+    errors: Array.from({ length: 6 }, (_, index) => ({ index: index + 1, title: 'Problem ' + index, message: '413' })) } });
+  await retry;
+  assert.equal(elements.get('done-error-list').children.length, 6);
+  assert.match(elements.get('done-error-list').children[5].textContent, /Problem 5.*attachment/);
+  assert.equal(elements.get('btn-retry').hidden, false);
 });

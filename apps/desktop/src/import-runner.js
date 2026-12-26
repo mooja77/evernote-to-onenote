@@ -82,7 +82,7 @@ async function runImport({ enexPath, sectionId, getToken, onProgress, shouldCanc
       } else if (e.type === 'noteSkipped') {
         emit({ phase: 'note', current, total, title: e.title, status: 'skipped' });
       } else if (e.type === 'error') {
-        errors.push({ title: e.title, message: e.message });
+        errors.push({ title: e.title, index: current, message: e.message });
         emit({ phase: 'note', current, total, title: e.title, status: 'failed', error: e.message });
       }
       // noteRetry / conflict / sectionOverflow / warning: not part of the

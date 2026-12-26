@@ -98,8 +98,8 @@
     <!-- Step 3: Pick section -->
     <section class="card" id="step-section" hidden>
       <h2>Where should the notes go?</h2>
-      <p>Pick the OneNote section to import into. Every note becomes a page in
-         that section.</p>
+      <p>Open a notebook below, then choose the section where the notes should go.
+         Each Evernote note becomes a OneNote page.</p>
       <div id="notebooks-loading" class="waiting"><span class="spinner"></span>Loading your OneNote notebooks &mdash; this can take a moment&hellip;</div>
       <div class="notebooks" id="notebooks" hidden></div>
 
@@ -117,6 +117,7 @@
       <div class="hint" id="dest-summary" role="status" aria-live="polite" hidden></div>
       <div class="row">
         <button class="btn-ghost" id="btn-section-back">Back</button>
+        <button class="btn-link" id="btn-open-notebooks">Open OneNote</button>
         <button class="btn-outline" id="btn-section-refresh">Refresh</button>
         <button class="btn-primary big" id="btn-start" disabled>Start import</button>
       </div>
@@ -125,10 +126,10 @@
     <!-- Step 4: Importing -->
     <section class="card" id="step-import" hidden>
       <h2>Importing&hellip;</h2>
-      <p class="hint">Keep this window open until it finishes. You can stop
-         any time &mdash; nothing already imported is lost.</p>
+      <p class="hint">Keep this window open. If you stop, the app finishes the
+         current note and shows where you can continue.</p>
       <div class="progressbar" id="progressbar" role="progressbar"
-           aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="fill" id="progress-fill"></div></div>
+           aria-label="Notes checked" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="fill" id="progress-fill"></div></div>
       <div class="progress-line" id="progress-line">Starting&hellip;</div>
       <div class="progress-note" id="progress-note"></div>
       <div class="counts" id="progress-counts"></div>
@@ -142,12 +143,17 @@
       <h2 id="done-title">Import finished</h2>
       <div class="result-big" id="done-big"></div>
       <div class="result-line" id="done-line"></div>
+      <p id="done-destination" hidden></p>
       <div class="error-box" id="done-errors" hidden></div>
+      <details id="done-error-details" hidden>
+        <summary id="done-error-summary">Notes that need attention</summary>
+        <ul id="done-error-list"></ul>
+      </details>
+      <p class="error-box" id="done-open-error" role="alert" hidden></p>
       <div class="row">
-        <button class="btn-primary big" id="btn-open-onenote">Open OneNote</button>
         <button class="btn-primary big" id="btn-retry" hidden>Try again</button>
-        <button class="btn-outline" id="btn-force-reimport" hidden>Import these again anyway</button>
-        <button class="btn-outline" id="btn-again">Import another file</button>
+        <button class="btn-outline" id="btn-open-onenote">Open in OneNote</button>
+        <button class="btn-outline" id="btn-again">Choose another file</button>
       </div>
     </section>
   </main>

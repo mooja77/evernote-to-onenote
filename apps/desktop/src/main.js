@@ -23,6 +23,7 @@ const { runImport } = require('./import-runner');
 let mainWindow = null;
 let importCancelRequested = false;
 let importing = false;
+const sectionLinks = new Map();
 
 function assertTrustedRenderer(event) {
   const expected = pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href;
@@ -113,14 +114,29 @@ ipcMain.handle('auth:signIn', async () => {
 });
 
 ipcMain.handle('auth:signOut', async () => {
+  sectionLinks.clear();
   try { fs.unlinkSync(process.env.E2O_MSAL_CACHE); } catch { /* already gone */ }
   return { signedIn: false };
 });
 
-// Open the user's OneNote in their browser — used from the Done screen.
-ipcMain.handle('app:openOneNote', async () => {
-  await shell.openExternal('https://www.onenote.com/notebooks');
+// Only open a section link received from Graph, never a renderer-supplied URL.
+ipcMain.handle('app:openOneNote', async (event, sectionId) => {
+  assertTrustedRenderer(event);
+  const target = sectionLinks.get(sectionId) || 'https://www.onenote.com/notebooks';
+  await shell.openExternal(target);
 });
+
+function rememberSectionLink(section) {
+  const href = section.links?.oneNoteWebUrl?.href;
+  if (!href) return;
+  try {
+    const url = new URL(href);
+    if (url.protocol === 'https:' &&
+        /(^|\.)(onenote\.com|sharepoint\.com|sharepoint\.us)$/.test(url.hostname)) {
+      sectionLinks.set(section.id, url.href);
+    }
+  } catch { /* an unavailable web link falls back to the notebook list */ }
+}
 
 // External destinations are fixed here rather than accepting an arbitrary URL
 // from the renderer. This keeps the sandboxed help surface useful without
@@ -171,16 +187,17 @@ ipcMain.handle('onenote:notebooks', async () => {
     try {
       return await client.listSections(nb.id);
     } catch {
-      return []; // a notebook we can't read — show it with no sections
+      return null;
     }
   });
   return notebooks.map((nb, i) => ({
     id: nb.id,
     name: nb.displayName || '(untitled notebook)',
-    sections: (sectionLists[i] || []).map((s) => ({
-      id: s.id,
-      name: s.displayName || '(untitled section)',
-    })),
+    sectionsUnavailable: sectionLists[i] === null,
+    sections: (sectionLists[i] || []).map((s) => {
+      rememberSectionLink(s);
+      return { id: s.id, name: s.displayName || '(untitled section)' };
+    }),
   }));
 });
 
@@ -203,7 +220,7 @@ ipcMain.handle('onenote:createSection', async (event, args = {}) => {
 
 ipcMain.handle('import:start', async (event, args = {}) => {
   assertTrustedRenderer(event);
-  const { enexPath, sectionId, force } = args;
+  const { enexPath, sectionId } = args;
   if (importing) return { ok: false, error: 'An import is already running.' };
   if (typeof enexPath !== 'string' || path.extname(enexPath).toLowerCase() !== '.enex' || !fs.existsSync(enexPath)) {
     return { ok: false, error: 'Choose a valid Evernote .enex export file.' };
@@ -217,7 +234,6 @@ ipcMain.handle('import:start', async (event, args = {}) => {
     const summary = await runImport({
       enexPath,
       sectionId,
-      force: !!force,
       getToken,
       shouldCancel: () => importCancelRequested,
       onProgress: (evt) => {

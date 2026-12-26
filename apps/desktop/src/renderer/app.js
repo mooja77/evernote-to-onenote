@@ -6,7 +6,7 @@
 const $ = (id) => document.getElementById(id);
 const STEPS = { 1: 'step-file', 2: 'step-signin', 3: 'step-section', 4: 'step-import', 5: 'step-done' };
 
-const state = { enexPath: null, enexName: null, sectionId: null, sectionLabel: null, total: 0 };
+const state = { enexPath: null, enexName: null, sectionId: null, sectionLabel: null };
 let signedIn = false;
 
 function goStep(n) {
@@ -42,6 +42,23 @@ function showError(id, message) {
 // Turn a raw/technical error into something a non-technical user can act on.
 function friendlyError(raw, context) {
   const s = String(raw || '').toLowerCase();
+  if (s.includes('not signed in') || /\b401\b|authentication failed/.test(s)) {
+    return 'Sign in to Microsoft again, then return to this file and section.';
+  }
+  if (s.includes('30102')) {
+    return 'This OneNote section is full. Check which notes are missing, then import those notes into a new section.';
+  }
+  if (context === 'import') {
+    if (s.includes('enex file too large') || s.includes('not enough free memory')) {
+      return 'This Evernote file is too large to open here. In Evernote, export a smaller group of notes as ENEX and choose that file.';
+    }
+    if (s.includes('not a valid evernote export') || s.includes('corrupt note') || s.includes('unclosed')) {
+      return 'This Evernote file could not be read. Export the notes again as ENEX, then choose the new file.';
+    }
+    if (s.includes('valid evernote .enex') || s.includes('enoent')) {
+      return 'The Evernote file could not be found. Choose it again.';
+    }
+  }
   if (s.includes('econn') || s.includes('enotfound') || s.includes('etimedout') ||
       s.includes('network') || s.includes('getaddrinfo') || s.includes('fetch failed') ||
       s.includes('socket') || s.includes('dns')) {
@@ -54,19 +71,24 @@ function friendlyError(raw, context) {
     return 'Your OneDrive storage is full. Free up some space, then try again.';
   }
   if (context === 'note') {
-    if (s.includes('413') || s.includes('too large') || s.includes('size')) return 'too large for OneNote';
-    return 'could not be imported';
+    if (s.includes('413') || s.includes('too large')) {
+      return 'This note is too large for OneNote. Save a copy of its attachments, then try a smaller export of the note.';
+    }
+    return 'OneNote could not add this page. Try again. If it still fails, export this note on its own and check it in Evernote.';
   }
   if (context === 'load') {
     return 'Could not load your OneNote. Check your connection and click Refresh.';
   }
   if (context === 'createsection') {
-    return 'Could not create the section. Please try again.';
+    return 'Could not create the section. Choose another notebook or try again.';
   }
   if (context === 'import') {
-    return 'The import could not finish. Check your connection, then run it again — finished notes are skipped.';
+    return 'Check your connection, then try the import again.';
   }
-  return 'Sign-in did not complete. Please try again.';
+  if (/consent|access_denied|aadsts65001/.test(s)) {
+    return 'Microsoft did not grant access. Try again and check the account and permissions on the Microsoft page.';
+  }
+  return 'Sign-in did not finish. Return from the Microsoft page and try again.';
 }
 
 // Set the "Signed in as ..." text and the signed-in flag. goStep controls
@@ -138,6 +160,7 @@ $('btn-signin-back').addEventListener('click', () => goStep(1));
 $('btn-signout').addEventListener('click', async () => {
   try { await api.signOut(); } catch { return; }
   setAccount(null);
+  notebookLoad++;
   state.sectionId = null;
   goStep(state.enexPath ? 2 : 1);
 });
@@ -182,8 +205,13 @@ $('btn-file-next').addEventListener('click', async () => {
 
 // ── Step 3: pick section ───────────────────────────────────────────────
 
+let notebookLoad = 0;
+
 async function loadNotebooks(selectSectionId) {
+  const request = ++notebookLoad;
   state.sectionId = null;
+  state.sectionLabel = null;
+  updateDestination();
   $('btn-start').disabled = true;
   $('notebooks').hidden = true;
   $('notebooks').innerHTML = '';
@@ -194,11 +222,11 @@ async function loadNotebooks(selectSectionId) {
   showError('section-error', '');
   try {
     const notebooks = await api.listNotebooks();
-    renderNotebooks(notebooks || [], selectSectionId);
+    if (request === notebookLoad) renderNotebooks(notebooks || [], selectSectionId);
   } catch (err) {
-    showError('section-error', friendlyError(err && err.message, 'load'));
+    if (request === notebookLoad) showError('section-error', friendlyError(err.message, 'load'));
   } finally {
-    $('notebooks-loading').hidden = true;
+    if (request === notebookLoad) $('notebooks-loading').hidden = true;
   }
 }
 
@@ -210,6 +238,9 @@ function renderNotebooks(notebooks, selectSectionId) {
       'No OneNote notebooks were found on this account. Create one in OneNote, then click Refresh.');
     return;
   }
+  if (notebooks.some((notebook) => notebook.sectionsUnavailable)) {
+    showError('section-error', 'Some sections could not load. Click Refresh to try again.');
+  }
   for (const nb of notebooks) {
     const hasSections = nb.sections && nb.sections.length > 0;
     const nbEl = document.createElement('div');
@@ -220,24 +251,25 @@ function renderNotebooks(notebooks, selectSectionId) {
     const head = document.createElement('button');
     head.type = 'button';
     head.className = 'nb-name';
-    if (hasSections) head.setAttribute('aria-expanded', 'false');
+    const startExpanded = hasSections && notebooks.length === 1;
+    if (hasSections) head.setAttribute('aria-expanded', String(startExpanded));
+    head.classList.toggle('expanded', startExpanded);
     const caret = document.createElement('span');
     caret.className = 'nb-caret';
-    caret.textContent = hasSections ? '▸' : '·';
+    caret.textContent = startExpanded ? '▾' : hasSections ? '▸' : '·';
     const label = document.createElement('span');
     label.className = 'nb-label';
     label.textContent = nb.name;
     const count = document.createElement('span');
     count.className = 'nb-count';
-    count.textContent = hasSections
-      ? nb.sections.length + (nb.sections.length === 1 ? ' section' : ' sections')
-      : 'no sections';
+    count.textContent = nb.sectionsUnavailable ? 'could not load' :
+      hasSections ? nb.sections.length + (nb.sections.length === 1 ? ' section' : ' sections') : 'no sections';
     head.append(caret, label, count);
     nbEl.appendChild(head);
 
     const body = document.createElement('div');
     body.className = 'nb-sections';
-    body.hidden = true;
+    body.hidden = !startExpanded;
 
     if (!hasSections) {
       head.disabled = true;
@@ -346,7 +378,14 @@ $('btn-create-section').addEventListener('click', async () => {
 
 $('btn-section-back').addEventListener('click', () => goStep(1));
 $('btn-section-refresh').addEventListener('click', () => loadNotebooks());
-$('btn-start').addEventListener('click', () => { goStep(4); startImport(false); });
+$('btn-open-notebooks').addEventListener('click', async () => {
+  try {
+    await api.openOneNote();
+  } catch {
+    showError('section-error', 'Open the OneNote app to see your notebooks.');
+  }
+});
+$('btn-start').addEventListener('click', startImport);
 
 // Keep local help available even if the Electron bridge cannot start. This is
 // deliberately registered before import event wiring, so troubleshooting is
@@ -375,130 +414,122 @@ function filterHelp(query) {
 
 // ── Step 4: importing ──────────────────────────────────────────────────
 
-let counts = { imported: 0, skipped: 0, failed: 0 };
+let counts;
+const number = new Intl.NumberFormat();
 
 api.onImportProgress((evt) => {
   if (evt.phase === 'parsing') {
     $('progress-line').textContent = 'Reading ' + evt.file + '…';
   } else if (evt.phase === 'start') {
-    state.total = evt.total;
-    counts = { imported: 0, skipped: 0, failed: 0 };
-    $('progress-line').textContent = '0 of ' + evt.total + ' notes';
+    $('progress-line').textContent = '0 of ' + number.format(evt.total) + ' notes checked';
   } else if (evt.phase === 'note') {
-    const pct = evt.total ? Math.round((evt.current / evt.total) * 100) : 0;
-    $('progress-fill').style.width = pct + '%';
-    $('progressbar').setAttribute('aria-valuenow', String(pct));
-    $('progress-line').textContent = evt.current + ' of ' + evt.total + ' notes';
     if (evt.status === 'importing') {
-      $('progress-note').textContent = '→ ' + evt.title;
-    } else if (evt.status === 'imported') {
-      counts.imported++;
-    } else if (evt.status === 'skipped') {
-      counts.skipped++;
-    } else if (evt.status === 'failed') {
-      counts.failed++;
+      $('progress-note').textContent = 'Sending ' + evt.title + '…';
+      return;
     }
-    // Highlight failures in red while the import runs — a plain-grey count
-    // is easy to miss when you are watching a long import.
-    const failedPart = counts.failed > 0
-      ? '<span class="tally-fail">' + counts.failed + ' failed</span>'
-      : counts.failed + ' failed';
-    $('progress-counts').innerHTML =
-      counts.imported + ' imported · ' + counts.skipped + ' skipped · ' + failedPart;
+    counts[evt.status]++;
+    const checked = counts.imported + counts.skipped + counts.failed;
+    const percent = evt.total ? Math.floor((checked / evt.total) * 100) : 0;
+    $('progress-fill').style.width = percent + '%';
+    $('progressbar').setAttribute('aria-valuenow', String(percent));
+    $('progress-line').textContent = number.format(checked) + ' of ' + number.format(evt.total) + ' notes checked';
+    $('progress-note').textContent = '';
+    $('progress-counts').textContent =
+      number.format(counts.imported) + ' added · ' +
+      number.format(counts.skipped) + ' already recorded · ' +
+      number.format(counts.failed) + ' need attention';
+    $('progress-counts').classList.toggle('tally-fail', counts.failed > 0);
   }
 });
 
 $('btn-cancel').addEventListener('click', async () => {
   $('btn-cancel').disabled = true;
-  $('btn-cancel').textContent = 'Stopping…';
-  await api.cancelImport();
+  $('btn-cancel').textContent = 'Stopping after this note…';
+  try {
+    await api.cancelImport();
+  } catch {
+    $('btn-cancel').disabled = false;
+    $('btn-cancel').textContent = 'Try stopping again';
+  }
 });
 
-async function startImport(force) {
+async function startImport() {
+  goStep(4);
+  counts = { imported: 0, skipped: 0, failed: 0 };
   $('progress-fill').style.width = '0%';
   $('progressbar').setAttribute('aria-valuenow', '0');
   $('progress-line').textContent = 'Starting…';
   $('progress-note').textContent = '';
   $('progress-counts').textContent = '';
+  $('progress-counts').classList.remove('tally-fail');
   $('btn-cancel').disabled = false;
   $('btn-cancel').textContent = 'Stop';
 
-  const res = await api.startImport({
-    enexPath: state.enexPath,
-    sectionId: state.sectionId,
-    force: !!force,
-  });
-  showDone(res);
+  let result;
+  try {
+    result = await api.startImport({ enexPath: state.enexPath, sectionId: state.sectionId });
+  } catch (err) {
+    result = { ok: false, error: err.message };
+  }
+  showDone(result);
 }
 
-// ── Step 5: done ───────────────────────────────────────────────────────
-
-function showDone(res) {
-  goStep(5);
-  // Reset the action buttons to the default (successful-import) set.
-  $('btn-open-onenote').hidden = false;
+function showDone(result) {
+  const summary = result?.ok ? result.summary : null;
+  $('btn-open-onenote').hidden = true;
   $('btn-retry').hidden = true;
-  $('btn-force-reimport').hidden = true;
+  $('done-error-details').hidden = true;
+  $('done-error-details').open = false;
+  $('done-error-list').textContent = '';
+  $('done-big').textContent = '';
+  $('done-line').textContent = '';
+  showError('done-errors', '');
+  showError('done-open-error', '');
+  showError('done-destination', state.sectionLabel ? 'OneNote destination: ' + state.sectionLabel : '');
 
-  if (!res || !res.ok) {
+  if (!summary) {
     $('done-title').textContent = 'Import could not finish';
-    $('done-big').textContent = '';
-    $('done-line').textContent = '';
-    showError('done-errors', friendlyError(res && res.error, 'import'));
-    // Nothing was imported — offer a retry of the same import, not "Open OneNote".
-    $('btn-open-onenote').hidden = true;
+    showError('done-errors', friendlyError(result?.error, 'import'));
+    $('btn-retry').textContent = 'Try again';
     $('btn-retry').hidden = false;
-    return;
-  }
-  const s = res.summary;
-
-  // The .enex had no notes at all — most likely the wrong file.
-  if (s.total === 0) {
+  } else if (summary.total === 0) {
     $('done-title').textContent = 'Nothing to import';
-    $('done-big').textContent = '';
-    $('done-line').textContent =
-      'That file has no notes in it — check you exported the right .enex file from Evernote.';
-    showError('done-errors', '');
-    $('btn-open-onenote').hidden = true; // nothing imported — pick another file
-    return;
-  }
-
-  // Re-running an import that was already done: everything skipped. Say so
-  // plainly — a bare "0 imported" reads like a failure — and offer a way to
-  // re-import anyway (e.g. if the pages were deleted from OneNote).
-  if (!s.cancelled && s.imported === 0 && s.failed === 0 && s.skipped > 0) {
-    $('done-title').textContent = 'Already imported';
-    $('done-big').innerHTML = '<span class="tally-skip">' + s.skipped + '</span> already in OneNote';
-    $('done-line').textContent =
-      'These notes were imported on an earlier run, so nothing was duplicated.';
-    showError('done-errors', '');
-    $('btn-force-reimport').hidden = false;
-    return;
-  }
-
-  $('done-title').textContent = s.cancelled ? 'Import stopped' : 'Import finished';
-  $('done-big').innerHTML = '<span class="tally-ok">' + s.imported + '</span> imported';
-  let line = '';
-  if (s.skipped) line += '<span class="tally-skip">' + s.skipped + '</span> already done · ';
-  if (s.failed) line += '<span class="tally-fail">' + s.failed + '</span> failed · ';
-  line += 'out of ' + s.total + ' notes';
-  $('done-line').innerHTML = line;
-
-  if (s.failed && s.errors && s.errors.length) {
-    const lines = s.errors.slice(0, 5).map((e) => '• ' + e.title + ' — ' + friendlyError(e.message, 'note'));
-    if (s.errors.length > 5) lines.push('…and ' + (s.errors.length - 5) + ' more.');
-    lines.push('Run the import again to retry failed notes — finished notes are skipped.');
-    showError('done-errors', lines.join('\n'));
+    $('done-line').textContent = 'This file has no notes. Export a notebook with notes and choose that file.';
   } else {
-    showError('done-errors', '');
+    $('done-title').textContent = summary.cancelled ? 'Import stopped' :
+      summary.failed ? 'Some notes need attention' :
+      summary.imported ? 'Import finished' : 'Notes already recorded';
+    $('done-big').textContent = number.format(summary.imported) + ' added';
+    $('done-line').textContent =
+      number.format(summary.skipped) + ' already recorded · ' +
+      number.format(summary.failed) + ' need attention · ' +
+      number.format(summary.total) + ' in the file';
+    $('btn-open-onenote').hidden = !(summary.imported || summary.skipped);
+    $('btn-retry').hidden = !(summary.cancelled || summary.failed);
+    $('btn-retry').textContent = summary.cancelled ? 'Continue import' : 'Retry unfinished notes';
+    if (summary.errors?.length) {
+      $('done-error-summary').textContent = 'See notes that need attention (' + number.format(summary.errors.length) + ')';
+      for (const error of summary.errors) {
+        const item = document.createElement('li');
+        item.textContent = error.title + (error.index ? ' (note ' + number.format(error.index) + ')' : '') +
+          '. ' + friendlyError(error.message, 'note');
+        $('done-error-list').appendChild(item);
+      }
+      $('done-error-details').hidden = false;
+    }
   }
+  goStep(5);
 }
 
-$('btn-open-onenote').addEventListener('click', () => { api.openOneNote(); });
+$('btn-open-onenote').addEventListener('click', async () => {
+  try {
+    await api.openOneNote(state.sectionId);
+  } catch {
+    showError('done-open-error', 'Open the OneNote app and find the section shown above.');
+  }
+});
 
-$('btn-retry').addEventListener('click', () => { goStep(4); startImport(false); });
-
-$('btn-force-reimport').addEventListener('click', () => { goStep(4); startImport(true); });
+$('btn-retry').addEventListener('click', startImport);
 
 $('btn-again').addEventListener('click', () => {
   state.enexPath = null;

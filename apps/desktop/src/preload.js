@@ -13,7 +13,7 @@ contextBridge.exposeInMainWorld('api', {
   signOut: () => ipcRenderer.invoke('auth:signOut'),
 
   // Open the user's OneNote in their browser
-  openOneNote: () => ipcRenderer.invoke('app:openOneNote'),
+  openOneNote: (sectionId) => ipcRenderer.invoke('app:openOneNote', sectionId),
   openResource: (key) => ipcRenderer.invoke('app:openResource', key),
 
   // File picker
