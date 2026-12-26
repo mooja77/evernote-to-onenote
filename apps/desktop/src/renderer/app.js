@@ -8,8 +8,16 @@ const STEPS = { 1: 'step-file', 2: 'step-signin', 3: 'step-section', 4: 'step-im
 
 const state = { enexPath: null, enexName: null, sectionId: null, sectionLabel: null };
 let signedIn = false;
+let sampleOpening = false;
+let sampleVersion = 0;
+
+function clearSampleStatus() {
+  sampleVersion++;
+  $('sample-status').textContent = '';
+}
 
 function goStep(n) {
+  clearSampleStatus();
   for (const id of Object.values(STEPS)) $(id).hidden = true;
   $(STEPS[n]).hidden = false;
   document.querySelectorAll('.stepper .step').forEach((el) => {
@@ -198,6 +206,7 @@ $('btn-pick').addEventListener('click', async () => {
     return;
   }
   if (!file) return;
+  clearSampleStatus();
   state.enexPath = file.path;
   state.enexName = file.name;
   $('file-name').textContent = file.name + humanSize(file.sizeBytes);
@@ -608,7 +617,31 @@ $('btn-again').addEventListener('click', () => {
 // ── Help and experienced-user fast path ────────────────────────────────
 
 $('btn-fast-path').addEventListener('click', () => api.openResource('cli'));
-$('btn-safe-example').addEventListener('click', () => api.openResource('example'));
+$('btn-safe-example').addEventListener('click', async () => {
+  if (sampleOpening) return;
+  const button = $('btn-safe-example');
+  const status = $('sample-status');
+  const request = ++sampleVersion;
+  sampleOpening = true;
+  button.setAttribute('aria-disabled', 'true');
+  button.textContent = 'Opening sample…';
+  status.textContent = 'Opening sample…';
+  try {
+    const result = await api.openResource('example');
+    if (!result?.opened) throw new Error('Sample open refused');
+    if (request === sampleVersion) {
+      status.textContent = 'If the sample opens, save it and choose it here.';
+    }
+  } catch {
+    if (request === sampleVersion) {
+      status.textContent = 'Couldn’t open the sample. Try Open sample file again, or choose your own Evernote export.';
+    }
+  } finally {
+    sampleOpening = false;
+    button.setAttribute('aria-disabled', 'false');
+    button.textContent = 'Open sample file';
+  }
+});
 document.querySelectorAll('[data-resource]').forEach((button) => {
   button.addEventListener('click', () => api.openResource(button.dataset.resource));
 });

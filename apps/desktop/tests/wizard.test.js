@@ -15,6 +15,8 @@ function startWizard(overrides = {}) {
     match[2], element(match[0].includes(' hidden'), match[0].includes(' disabled')),
   ]));
   let progress;
+  let focused;
+  for (const el of elements.values()) el.focus = () => { focused = el; };
   const api = {
     authStatus: async () => ({ signedIn: false }),
     signIn: async () => ({ signedIn: true, account: { name: 'Test account' } }),
@@ -31,7 +33,7 @@ function startWizard(overrides = {}) {
       createElement: () => element(),
     },
   });
-  return { elements, click: (id) => elements.get(id).click(), progress: (event) => progress(event) };
+  return { elements, focused: () => focused, click: (id) => elements.get(id).click(), progress: (event) => progress(event) };
 }
 
 function element(hidden = false, disabled = false) {
@@ -159,4 +161,32 @@ test('choosing a matching note copies only that note in the current export and s
     { enexPath: 'example.enex', sectionId: 'sec', copyKey: 'specific-export-section-note' },
     { enexPath: 'example.enex', sectionId: 'sec' },
   ]);
+});
+
+test('sample opening leaves the file and focus alone and gives inline recovery', async () => {
+  let reject, requests = 0;
+  const wizard = startWizard({ openResource: (key) => {
+    assert.equal(key, 'example');
+    requests++;
+    return new Promise((resolve, refuse) => { reject = refuse; });
+  } });
+  const button = wizard.elements.get('btn-safe-example');
+  button.focus();
+  const first = wizard.click('btn-safe-example');
+  const second = wizard.click('btn-safe-example');
+  reject(new Error('refused'));
+  await Promise.allSettled([first, second]);
+  assert.equal(requests, 1);
+  assert.equal(wizard.focused(), button);
+  assert.match(wizard.elements.get('sample-status')?.textContent || '', /Couldn.t open the sample/);
+
+  const late = wizard.click('btn-safe-example');
+  assert.equal(button.textContent, 'Opening sample…');
+  await wizard.click('btn-pick');
+  await wizard.click('btn-file-next');
+  reject(new Error('late'));
+  await late;
+  assert.equal(wizard.elements.get('file-name').textContent, 'example.enex (1 KB)');
+  assert.equal(wizard.elements.get('step-signin').hidden, false);
+  assert.equal(wizard.elements.get('sample-status').textContent, '');
 });
