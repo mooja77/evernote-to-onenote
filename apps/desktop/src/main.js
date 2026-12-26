@@ -13,12 +13,10 @@ if (!app.requestSingleInstanceLock()) {
   return;
 }
 
-// The engine reads these env vars at require-time to decide where to keep the
-// MSAL token cache and the resume ledger — so they MUST be set before any
-// engine module is required below. userData = %APPDATA%/Evernote to OneNote.
+// Set the ledger path before loading the engine, which reads it at startup.
 const userDataDir = app.getPath('userData');
-try { fs.mkdirSync(userDataDir, { recursive: true }); } catch { /* exists */ }
-process.env.E2O_MSAL_CACHE = path.join(userDataDir, 'msal-cache.json');
+// Keep the runtime and import state outside the immutable packaged app.
+fs.mkdirSync(userDataDir, { recursive: true });
 process.env.E2O_PROGRESS_FILE = path.join(userDataDir, 'progress.json');
 
 const auth = require('./auth-desktop');
@@ -40,8 +38,17 @@ function assertTrustedRenderer(event) {
 // A bearer-token provider for the OneNote client + import runner. Silent only
 // (the user has already signed in by the time this is used); MSAL refreshes
 // an expired token from the cached refresh token automatically.
-function getToken() {
-  return auth.getAuthenticatedToken({ noInteractive: true });
+function oneNoteTokenProvider() {
+  const getToken = auth.createDesktopTokenProvider({ noInteractive: true });
+  return async () => {
+    try {
+      return await getToken();
+    } finally {
+      if (accountState.signedIn && accountState.storageWarning !== auth.getStorageWarning()) {
+        setAccountState('signed-in', { account: accountState.account });
+      }
+    }
+  };
 }
 
 function createWindow() {
@@ -105,49 +112,82 @@ app.on('window-all-closed', () => {
 
 // ── IPC: authentication ──────────────────────────────────────────────────
 
-// Is there a usable saved Microsoft session? Returns the account too, so the
-// UI can show "Signed in as …".
-ipcMain.handle('auth:status', async () => {
+let accountState = { phase: 'signed-out', signedIn: false, cleanupPending: false, revision: 0 };
+let signInRequest;
+
+function setAccountState(phase, { account, cleanupPending = false } = {}) {
+  const signedIn = phase === 'signed-in';
+  accountState = {
+    phase, signedIn, account, cleanupPending,
+    storageWarning: signedIn ? auth.getStorageWarning() : undefined,
+    revision: accountState.revision + 1,
+  };
+  mainWindow?.webContents.send('auth:changed', accountState);
+  return accountState;
+}
+
+ipcMain.handle('auth:status', async (event) => {
+  assertTrustedRenderer(event);
+  const previous = accountState;
+  if (importing || previous.phase === 'signing-in' || previous.phase === 'signing-out' || previous.cleanupPending) {
+    return previous;
+  }
+  let account;
   try {
     await auth.getAuthenticatedToken({ noInteractive: true });
-    return { signedIn: true, account: await auth.getSignedInAccount() };
-  } catch {
-    return { signedIn: false };
-  }
+    account = await auth.getSignedInAccount();
+  } catch { /* No usable saved session. */ }
+  if (previous !== accountState) return accountState;
+  return setAccountState(account ? 'signed-in' : 'signed-out', { account });
 });
 
-// Keep one Microsoft sign-in in flight. If a browser tab was closed, reopen
-// the same outstanding request so an older attempt cannot overtake the new one.
-let signInRequest;
-let signInUrl;
+// A second click reopens the existing Microsoft page.
 ipcMain.handle('auth:signIn', async (event) => {
   assertTrustedRenderer(event);
-  try {
-    const active = signInRequest;
-    if (active) {
-      if (signInUrl) await shell.openExternal(signInUrl);
-      return await active;
-    }
-    signInRequest = auth.getAuthenticatedToken({
-      openBrowser: async (url) => {
-        signInUrl = url;
-        await shell.openExternal(url);
-      },
-    }).then(async () => ({ signedIn: true, account: await auth.getSignedInAccount() }))
-      .finally(() => {
-        signInRequest = null;
-        signInUrl = null;
-      });
-    return await signInRequest;
-  } catch (err) {
-    return { signedIn: false, error: err.message };
+  if (accountState.signedIn || accountState.phase === 'signing-out' || accountState.cleanupPending) {
+    return accountState;
   }
+  const active = signInRequest;
+  if (active) {
+    if (active.url) await shell.openExternal(active.url);
+    return active.result;
+  }
+
+  const request = {};
+  signInRequest = request;
+  setAccountState('signing-in');
+  request.result = (async () => {
+    try {
+      await auth.getAuthenticatedToken({
+        openBrowser: async (url) => {
+          if (signInRequest !== request) return;
+          request.url = url;
+          await shell.openExternal(url);
+        },
+      });
+      if (signInRequest !== request) return { signedIn: false, superseded: true };
+      const account = await auth.getSignedInAccount();
+      if (signInRequest !== request) return { signedIn: false, superseded: true };
+      return setAccountState(account ? 'signed-in' : 'signed-out', { account });
+    } catch (err) {
+      if (signInRequest !== request) return { signedIn: false, superseded: true };
+      return { ...setAccountState('signed-out'), error: err.message };
+    } finally {
+      if (signInRequest === request) signInRequest = null;
+    }
+  })();
+  return request.result;
 });
 
-ipcMain.handle('auth:signOut', async () => {
+ipcMain.handle('auth:signOut', async (event) => {
+  assertTrustedRenderer(event);
+  if (importing) return { ...accountState, error: 'Finish or stop the import before signing out.' };
+  if (accountState.phase === 'signing-out') return accountState;
+  signInRequest = null;
   sectionLinks.clear();
-  try { fs.unlinkSync(process.env.E2O_MSAL_CACHE); } catch { /* already gone */ }
-  return { signedIn: false };
+  setAccountState('signing-out');
+  const cleanupPending = await auth.clearSavedSession();
+  return setAccountState('signed-out', { cleanupPending });
 });
 
 // Only open a section link received from Graph, never a renderer-supplied URL.
@@ -208,7 +248,7 @@ ipcMain.handle('files:pickEnex', async () => {
 // ── IPC: OneNote notebooks/sections ──────────────────────────────────────
 
 ipcMain.handle('onenote:notebooks', async () => {
-  const client = new OneNoteClient({ getToken });
+  const client = new OneNoteClient({ getToken: oneNoteTokenProvider() });
   const notebooks = await client.listNotebooks();
   // Fetch each notebook's sections in parallel (bounded concurrency). Done
   // sequentially this is one API call per notebook and can take a minute on
@@ -241,7 +281,7 @@ ipcMain.handle('onenote:createSection', async (event, args = {}) => {
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 50) {
     throw new Error('Section name must be between 1 and 50 characters.');
   }
-  const client = new OneNoteClient({ getToken });
+  const client = new OneNoteClient({ getToken: oneNoteTokenProvider() });
   const cleanName = name.trim();
   try {
     const sec = await client.createSection(notebookId, cleanName, { reportExisting: true });
@@ -258,6 +298,10 @@ ipcMain.handle('import:start', async (event, args = {}) => {
   assertTrustedRenderer(event);
   const { enexPath, sectionId } = args;
   if (importing) return { ok: false, error: 'An import is already running.' };
+  if (accountState.phase === 'signing-out') {
+    return { ok: false, error: 'Wait for sign-out to finish before starting an import.' };
+  }
+  if (!accountState.signedIn) return { ok: false, error: 'Sign in to Microsoft before starting an import.' };
   if (typeof enexPath !== 'string' || path.extname(enexPath).toLowerCase() !== '.enex' || !fs.existsSync(enexPath)) {
     return { ok: false, error: 'Choose a valid Evernote .enex export file.' };
   }
@@ -271,7 +315,7 @@ ipcMain.handle('import:start', async (event, args = {}) => {
       enexPath,
       sectionId,
       copyKey: typeof args.copyKey === 'string' ? args.copyKey : undefined,
-      getToken,
+      getToken: oneNoteTokenProvider(),
       shouldCancel: () => importCancelRequested,
       onProgress: (evt) => {
         if (mainWindow) mainWindow.webContents.send('import:progress', evt);

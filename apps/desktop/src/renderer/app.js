@@ -7,7 +7,9 @@ const $ = (id) => document.getElementById(id);
 const STEPS = { 1: 'step-file', 2: 'step-signin', 3: 'step-section', 4: 'step-import', 5: 'step-done' };
 
 const state = { enexPath: null, enexName: null, sectionId: null, sectionLabel: null };
-let signedIn = false;
+let accountStatus = { signedIn: false };
+let step = 1;
+let signOutPending = false;
 let sampleOpening = false;
 let sampleVersion = 0;
 let stepVersion = 0;
@@ -18,6 +20,7 @@ function clearSampleStatus() {
 }
 
 function goStep(n) {
+  step = n;
   stepVersion++;
   clearSampleStatus();
   showError('new-section-msg', '');
@@ -28,9 +31,7 @@ function goStep(n) {
     el.classList.toggle('active', s === n);
     el.classList.toggle('done', s < n);
   });
-  // Account bar: shown when signed in — but hidden during the import (step 4)
-  // so its Sign out button cannot pull the token out from under the run.
-  $('account-bar').hidden = !(signedIn && n !== 4);
+  renderAccount();
   // Move focus to the new step's heading — keyboard and screen-reader users
   // otherwise lose their place when the card swaps out under them.
   const h = $(STEPS[n]).querySelector('h2');
@@ -81,6 +82,8 @@ function friendlyError(raw, context) {
     return 'This OneNote section is full. Check which notes are missing, then import those notes into a new section.';
   }
   if (context === 'import') {
+    if (s === 'wait for sign-out to finish before starting an import.' ||
+        s === 'sign in to microsoft before starting an import.') return raw;
     if (s.includes('enex file too large') || s.includes('not enough free memory')) {
       return 'This Evernote file is too large to open here. In Evernote, export a smaller group of notes as ENEX and choose that file.';
     }
@@ -123,12 +126,47 @@ function friendlyError(raw, context) {
   return 'Sign-in did not finish. Return from the Microsoft page and try again.';
 }
 
-// Set the "Signed in as ..." text and the signed-in flag. goStep controls
-// whether the bar is actually visible.
-function setAccount(account) {
+function showAccount(status) {
+  if (!status || status.superseded || status.revision < accountStatus.revision) return;
+  accountStatus = status;
+  renderAccount();
+}
+
+function renderAccount() {
+  const { phase, signedIn, account, storageWarning, cleanupPending } = accountStatus;
+  const signingIn = phase === 'signing-in';
+  const signingOut = phase === 'signing-out';
   const who = account && (account.username || account.name);
-  signedIn = !!who;
-  if (who) $('account-who').textContent = 'Signed in as ' + who;
+  $('account-who').textContent = signedIn ? (who ? 'Signed in as ' + who : 'Signed in to Microsoft') :
+    signingOut ? 'Signing out…' : signingIn ? 'Signing in…' : '';
+  $('account-bar').hidden = step === 4 || !(signedIn || signingOut || (signingIn && step !== 2));
+  $('btn-signout').hidden = !signedIn;
+  $('btn-signin').disabled = !!(cleanupPending || signingOut || signedIn);
+  $('btn-signin').textContent = signingIn ? 'Reopen Microsoft sign-in' : 'Sign in with Microsoft';
+  $('btn-signin-back').disabled = signingIn;
+  $('signin-wait').hidden = !signingIn;
+  $('btn-signout-retry').hidden = !cleanupPending;
+  showError('signout-error', cleanupPending
+    ? 'You’re signed out for now. A saved sign-in file is still on this computer. Try again to remove it.' : '');
+  let message = '';
+  if (signedIn && storageWarning === 'older-sign-in') {
+    message = 'You’re signed in for now. The app couldn’t protect your older saved sign-in. Choose Sign out to remove it when you’re done.';
+  } else if (signedIn && storageWarning === 'sign-in-not-saved') {
+    message = 'You’re signed in for now. The app couldn’t save this sign-in securely. You may need to sign in again next time.';
+  }
+  showError('signin-storage-warning', message);
+  updateOperationControls();
+}
+
+function updateOperationControls() {
+  const signingOut = signOutPending || accountStatus.phase === 'signing-out';
+  const canImport = accountStatus.signedIn && !signingOut && step !== 4;
+  $('btn-start').disabled = !canImport || !state.sectionId;
+  $('btn-retry').disabled = !canImport;
+  $('done-error-list').inert = !canImport;
+  $('btn-signout').disabled = signingOut || step === 4;
+  $('btn-signout-retry').disabled = signingOut;
+  $('import-signout-wait').hidden = !signingOut;
 }
 
 // Spell out exactly where the notes will go before anything is written.
@@ -144,58 +182,52 @@ function updateDestination() {
 
 // ── Step 1: sign in ────────────────────────────────────────────────────
 
-// Each sign-in click bumps this. A click's result — or a Cancel — that no
-// longer matches the current value is ignored, so an abandoned sign-in can
-// never resurface and the UI never looks frozen.
-let signInAttempt = 0;
-
-function resetSignInUi() {
-  $('btn-signin').disabled = false;
-  $('btn-signin-back').disabled = false;
-  $('btn-signin').textContent = 'Sign in with Microsoft';
-  $('signin-wait').hidden = true;
-}
-
 $('btn-signin').addEventListener('click', async () => {
-  const attempt = ++signInAttempt;
   showError('signin-error', '');
-  $('btn-signin').disabled = true;
-  $('btn-signin-back').disabled = true;
-  $('btn-signin').textContent = 'Signing in…';
-  $('signin-wait').hidden = false;
   try {
-    const res = await api.signIn();
-    if (attempt !== signInAttempt) return; // cancelled or superseded
-    if (res && res.signedIn) {
-      setAccount(res.account);
+    const status = await api.signIn();
+    if (status.superseded) return;
+    showAccount(status);
+    if (step === 2 && accountStatus.signedIn) {
       goStep(3);
       await loadNotebooks();
-    } else {
-      showError('signin-error', friendlyError(res && res.error, 'signin'));
+    } else if (step === 2 && accountStatus.phase !== 'signing-in') {
+      showError('signin-error', friendlyError(status.error, 'signin'));
     }
   } catch (err) {
-    if (attempt !== signInAttempt) return;
-    showError('signin-error', friendlyError(err && err.message, 'signin'));
-  } finally {
-    if (attempt === signInAttempt) resetSignInUi();
+    showError('signin-error', friendlyError(err.message, 'signin'));
   }
 });
 
-$('btn-signin-cancel').addEventListener('click', () => {
-  signInAttempt++; // invalidate the in-flight attempt
-  resetSignInUi();
-  showError('signin-error', '');
-});
-
+$('btn-signin-cancel').addEventListener('click', () => goStep(1));
 $('btn-signin-back').addEventListener('click', () => goStep(1));
 
-$('btn-signout').addEventListener('click', async () => {
-  try { await api.signOut(); } catch { return; }
-  setAccount(null);
-  notebookLoad++;
-  state.sectionId = null;
-  goStep(state.enexPath ? 2 : 1);
-});
+async function signOut() {
+  if (signOutPending || step === 4) return;
+  signOutPending = true;
+  updateOperationControls();
+  showError('signout-error', '');
+  try {
+    const status = await api.signOut();
+    showAccount(status);
+    if (status.error) {
+      showError('signout-error', status.error);
+      return;
+    }
+    notebookLoad++;
+    state.sectionId = null;
+    state.sectionLabel = null;
+    goStep(state.enexPath ? 2 : 1);
+  } catch {
+    showError('signout-error', 'Could not check Sign out. Choose Sign out to try again.');
+  } finally {
+    signOutPending = false;
+    updateOperationControls();
+  }
+}
+
+$('btn-signout').addEventListener('click', signOut);
+$('btn-signout-retry').addEventListener('click', signOut);
 
 // ── Step 2: choose file ────────────────────────────────────────────────
 
@@ -218,17 +250,16 @@ $('btn-pick').addEventListener('click', async () => {
 });
 
 $('btn-file-next').addEventListener('click', async () => {
-  if (!signedIn) {
+  if (!accountStatus.signedIn) {
     $('btn-file-next').disabled = true;
     $('btn-file-next').textContent = 'Checking Microsoft sign-in…';
     try {
-      const session = await api.authStatus();
-      if (session?.signedIn) setAccount(session.account);
+      showAccount(await api.authStatus());
     } catch { /* the sign-in screen can still recover */ }
     $('btn-file-next').textContent = 'Next';
     $('btn-file-next').disabled = false;
   }
-  if (signedIn) {
+  if (accountStatus.signedIn) {
     goStep(3);
     await loadNotebooks();
   } else {
@@ -324,7 +355,7 @@ function renderNotebooks(notebooks, selectSectionId) {
           state.sectionLabel = nb.name + ' › ' + sec.name;
           document.querySelectorAll('.section-opt').forEach((o) => o.classList.remove('selected'));
           opt.classList.add('selected');
-          $('btn-start').disabled = false;
+          updateOperationControls();
           updateDestination();
         });
         const text = document.createElement('span');
@@ -342,7 +373,7 @@ function renderNotebooks(notebooks, selectSectionId) {
           opt.classList.add('selected');
           state.sectionId = sec.id;
           state.sectionLabel = nb.name + ' › ' + sec.name;
-          $('btn-start').disabled = false;
+          updateOperationControls();
           updateDestination();
         }
       }
@@ -526,6 +557,7 @@ $('btn-cancel').addEventListener('click', async () => {
 });
 
 async function startImport(copyKey) {
+  if (signOutPending || accountStatus.phase === 'signing-out' || !accountStatus.signedIn || step === 4) return;
   goStep(4);
   counts = { imported: 0, skipped: 0, failed: 0 };
   $('progress-fill').style.width = '0%';
@@ -686,4 +718,5 @@ document.querySelectorAll('[data-resource]').forEach((button) => {
 
 // ── Boot ───────────────────────────────────────────────────────────────
 
+api.onAccountChanged(showAccount);
 goStep(1);

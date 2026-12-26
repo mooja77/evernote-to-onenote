@@ -22,6 +22,7 @@ function startWizard(overrides = {}) {
     signIn: async () => ({ signedIn: true, account: { name: 'Test account' } }),
     pickEnex: async () => ({ path: 'example.enex', name: 'example.enex', sizeBytes: 255 }),
     listNotebooks: async () => [],
+    onAccountChanged() {},
     onImportProgress: (listen) => { progress = listen; },
     ...overrides,
   };
@@ -81,6 +82,48 @@ test('first launch starts with the Evernote file and asks for Microsoft sign-in 
   assert.equal(elements.get('step-section').hidden, false);
 });
 
+test('the wizard explains when an older saved sign-in could not be protected', async () => {
+  const { elements, click } = startWizard({
+    authStatus: async () => ({
+      signedIn: true, account: { name: 'Test account' }, storageWarning: 'older-sign-in',
+    }),
+    signOut: async () => ({ signedIn: false }),
+  });
+  await click('btn-pick');
+  await click('btn-file-next');
+  assert.equal(elements.get('step-section').hidden, false);
+  const notice = elements.get('signin-storage-warning');
+  assert.ok(notice, 'Expected a sign-in storage notice');
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /signed in.*older saved sign-in/i);
+  await click('btn-signout');
+  assert.equal(notice.hidden, true);
+});
+
+test('the wizard asks the user to retry when Sign out cannot remove the saved sign-in', async () => {
+  let attempts = 0;
+  const { elements, click } = startWizard({
+    authStatus: async () => ({ signedIn: true, account: { name: 'Test account' } }),
+    signOut: async () => {
+      if (++attempts === 1) return { signedIn: false, cleanupPending: true };
+      return { signedIn: false };
+    },
+  });
+  await click('btn-pick');
+  await click('btn-file-next');
+  await click('btn-signout');
+  const error = elements.get('signout-error');
+  assert.ok(error);
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /signed out.*file.*try again/i);
+  assert.equal(elements.get('account-bar').hidden, true);
+  assert.equal(elements.get('btn-signin').disabled, true);
+  assert.equal(elements.get('btn-signout-retry').hidden, false);
+  await click('btn-signout-retry');
+  assert.equal(error.hidden, true);
+  assert.equal(elements.get('step-signin').hidden, false);
+});
+
 test('progress counts completed notes and a stopped import can continue in the same section', async () => {
   const calls = [];
   let reads = 0;
@@ -100,6 +143,8 @@ test('progress counts completed notes and a stopped import can continue in the s
   const radio = notebook.children[1].children[0].children[0];
   radio.change();
   const first = click('btn-start');
+  assert.equal(elements.get('account-bar').hidden, true);
+  assert.equal(elements.get('btn-signout').disabled, true);
   progress({ phase: 'start', total: 2500 });
   progress({ phase: 'note', status: 'importing', current: 1, total: 2500, title: 'First note' });
   assert.equal(elements.get('progress-line').textContent, '0 of 2,500 notes checked');
@@ -280,4 +325,43 @@ test('finding an existing section leaves no new-section claim on a newer draft',
   await pending;
   assert.equal(w.get('new-section-name').value, 'Section B');
   assert.equal(w.get('new-section-msg').textContent, 'This section is already in the notebook. Click Refresh to see it.');
+});
+
+test('Stop waiting still shows the account if sign-in completes', async () => {
+  let finish;
+  const { elements, click } = startWizard({
+    signIn: () => new Promise((resolve) => { finish = resolve; }),
+  });
+  await click('btn-pick');
+  await click('btn-file-next');
+  const pending = click('btn-signin');
+  await click('btn-signin-cancel');
+  finish({ signedIn: true, account: { name: 'Offline account' } });
+  await pending;
+  assert.equal(elements.get('account-bar').hidden, false);
+  assert.equal(elements.get('btn-signout').hidden, false);
+  assert.match(elements.get('account-who').textContent, /signed in as Offline account/i);
+});
+
+test('the wizard blocks Start import while Sign out is pending', async () => {
+  let finish;
+  let imports = 0;
+  const { elements, click } = startWizard({
+    authStatus: async () => ({ signedIn: true, account: { name: 'Test account' } }),
+    listNotebooks: async () => [{ id: 'nb', name: 'Notebook', sections: [{ id: 'sec', name: 'Section' }] }],
+    signOut: () => new Promise((resolve) => { finish = resolve; }),
+    startImport: async () => { imports++; return { ok: false }; },
+  });
+  await click('btn-pick');
+  await click('btn-file-next');
+  elements.get('notebooks').children[0].children[1].children[0].children[0].change();
+  assert.equal(elements.get('btn-start').disabled, false);
+  const signingOut = click('btn-signout');
+  assert.equal(elements.get('btn-start').disabled, true);
+  assert.equal(elements.get('import-signout-wait').hidden, false);
+  await click('btn-start');
+  finish({ signedIn: false });
+  await signingOut;
+  assert.equal(imports, 0);
+  assert.equal(elements.get('import-signout-wait').hidden, true);
 });

@@ -46,6 +46,11 @@
     <span id="account-who"></span>
     <button class="btn-link" id="btn-signout" type="button">Sign out</button>
   </div>
+  <p class="hint session-notice" id="signin-storage-warning" role="status" hidden></p>
+  <p class="error-box session-notice" id="signout-error" role="alert" hidden></p>
+  <button class="btn-link" id="btn-signout-retry" type="button" hidden>Try removing the file again</button>
+
+  <p class="hint session-notice" id="import-signout-wait" role="status" hidden>Wait for sign-out to finish before starting an import.</p>
 
   <main>
     <!-- Step 1: Choose file -->
@@ -85,10 +90,8 @@
       </div>
 
       <div class="signin-wait" id="signin-wait" hidden>
-        <div class="waiting"><span class="spinner"></span>Opening your web browser for sign-in&hellip;</div>
-        <p class="hint">Sign in there and this app continues automatically. If the
-           browser opened behind this window, switch to it. To stop waiting,
-           close the Microsoft sign-in page and come back here.</p>
+        <div class="waiting"><span class="spinner"></span>Waiting for Microsoft sign-in&hellip;</div>
+        <p class="hint">Finish in your browser and come back here. You can go back to your export while you wait.</p>
         <div class="row">
           <button class="btn-ghost" id="btn-signin-cancel" type="button">Stop waiting</button>
         </div>
@@ -129,6 +132,7 @@
       <h2>Importing&hellip;</h2>
       <p class="hint">Keep this window open. If you stop, the app finishes the
          current note and shows where you can continue.</p>
+      <p class="hint">Finish or stop the import before signing out.</p>
       <div class="progressbar" id="progressbar" role="progressbar"
            aria-label="Notes checked" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="fill" id="progress-fill"></div></div>
       <div class="progress-line" id="progress-line">Starting&hellip;</div>
