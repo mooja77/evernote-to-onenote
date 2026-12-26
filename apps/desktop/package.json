@@ -1,7 +1,7 @@
 {
   "name": "evernote-to-onenote-desktop",
   "productName": "Evernote to OneNote",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Desktop app that migrates an Evernote .enex export into Microsoft OneNote — for non-technical users.",
   "main": "src/main.js",
   "author": "John Moore",
@@ -13,7 +13,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win",
+    "dist": "electron-builder --win --publish never",
     "test": "node ../../scripts/run-tests.mjs"
   },
   "dependencies": {
@@ -33,13 +33,16 @@
       "package.json"
     ],
     "win": {
-      "target": "nsis",
-      "icon": "build/icon.png"
+      "target": ["nsis", "zip"],
+      "artifactName": "EvernoteToOneNote-Portable.${ext}"
     },
     "nsis": {
-      "oneClick": false,
+      "artifactName": "EvernoteToOneNote-Setup.${ext}",
+      "oneClick": true,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true
+      "runAfterFinish": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false
     }
   }
 }

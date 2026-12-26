@@ -8,9 +8,21 @@ accounts only.
 
 ## Start here
 
-For most Windows users, download the latest **Evernote to OneNote Setup** file from
-[Releases](https://github.com/mooja77/evernote-to-onenote/releases/latest), install it,
-then follow the five screens:
+[**Download Evernote to OneNote for Windows**](https://github.com/mooja77/evernote-to-onenote/releases/latest/download/EvernoteToOneNote-Setup.exe)
+
+Open **EvernoteToOneNote-Setup.exe** from Downloads. On desktop 1.0.8 and later,
+setup installs for your Windows account and opens the app automatically. If Windows
+shows a warning, check that you downloaded it from the official release below. On a
+managed computer, ask your IT team if Windows blocks setup.
+
+[Release details](https://github.com/mooja77/evernote-to-onenote/releases/latest) ·
+[Portable ZIP for Windows](https://github.com/mooja77/evernote-to-onenote/releases/latest/download/EvernoteToOneNote-Portable.zip)
+
+The app copies notes from Evernote to OneNote. Open Evernote on Windows or Mac,
+export one notebook as an **ENEX** file, and save it somewhere you can find it.
+[Evernote export steps](https://help.evernote.com/hc/en-us/articles/209005557-Export-Notes-and-Notebooks-as-ENEX-or-HTML)
+
+In Evernote to OneNote:
 
 1. Sign in to the Microsoft account that owns the target OneNote.
 2. Choose one Evernote `.enex` export.
@@ -26,8 +38,17 @@ the same file and section again; verified pages are skipped. Practice first with
 - [Captioned short walkthrough with matching written steps](docs/WALKTHROUGH.md)
 - [Windows troubleshooting](docs/WINDOWS-TROUBLESHOOTING.md)
 
-The first useful outcome is a OneNote page that was successfully created and recorded
-in the durable progress ledger. Merely opening the app does not count.
+## Update or remove the Windows app
+
+To update, finish or stop your import, close the app, then download and run the
+latest setup from this page. Use the same Windows account so the app can pick up
+the import history it saved there.
+
+To remove the app, open **Start → Settings → Apps → Installed apps**, find
+**Evernote to OneNote**, and choose **Uninstall**. Setup keeps the app's local
+import history and sign-in for a future reinstall. To clear the saved sign-in,
+sign out in the app before uninstalling. Your Evernote exports and OneNote pages
+stay where they are.
 
 ---
 
@@ -46,7 +67,8 @@ evernote-to-onenote/
 
 ## CLI Users
 
-Experienced-user fast path:
+The Windows EXE opens the desktop app. For terminal commands or automated imports,
+install the separate npm command below:
 
 ```sh
 npm install -g evernote-to-onenote
