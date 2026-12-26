@@ -243,8 +243,13 @@ ipcMain.handle('onenote:createSection', async (event, args = {}) => {
   }
   const client = new OneNoteClient({ getToken });
   const cleanName = name.trim();
-  const sec = await client.createSection(notebookId, cleanName);
-  return { id: sec.id, name: sec.displayName || cleanName };
+  try {
+    const sec = await client.createSection(notebookId, cleanName, { reportExisting: true });
+    return { id: sec.id, name: sec.displayName || cleanName, alreadyExists: sec.alreadyExists === true };
+  } catch (error) {
+    if ([400, 401, 403, 404, 422, 429].includes(error.httpStatus)) return { refused: true };
+    throw error;
+  }
 });
 
 // ── IPC: the import ──────────────────────────────────────────────────────

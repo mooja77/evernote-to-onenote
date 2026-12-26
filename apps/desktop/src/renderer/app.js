@@ -10,6 +10,7 @@ const state = { enexPath: null, enexName: null, sectionId: null, sectionLabel: n
 let signedIn = false;
 let sampleOpening = false;
 let sampleVersion = 0;
+let stepVersion = 0;
 
 function clearSampleStatus() {
   sampleVersion++;
@@ -17,7 +18,9 @@ function clearSampleStatus() {
 }
 
 function goStep(n) {
+  stepVersion++;
   clearSampleStatus();
+  showError('new-section-msg', '');
   for (const id of Object.values(STEPS)) $(id).hidden = true;
   $(STEPS[n]).hidden = false;
   document.querySelectorAll('.stepper .step').forEach((el) => {
@@ -236,6 +239,10 @@ $('btn-file-next').addEventListener('click', async () => {
 // ── Step 3: pick section ───────────────────────────────────────────────
 
 let notebookLoad = 0;
+let sectionDraftVersion = 0;
+let creatingSection = false;
+$('new-section-name').addEventListener('input', () => sectionDraftVersion++);
+$('new-section-notebook').addEventListener('change', () => sectionDraftVersion++);
 
 async function loadNotebooks(selectSectionId) {
   const request = ++notebookLoad;
@@ -312,6 +319,7 @@ function renderNotebooks(notebooks, selectSectionId) {
         radio.name = 'section';
         radio.value = sec.id;
         radio.addEventListener('change', () => {
+          sectionDraftVersion++;
           state.sectionId = sec.id;
           state.sectionLabel = nb.name + ' › ' + sec.name;
           document.querySelectorAll('.section-opt').forEach((o) => o.classList.remove('selected'));
@@ -372,10 +380,12 @@ function renderNotebooks(notebooks, selectSectionId) {
 $('btn-new-section-toggle').addEventListener('click', () => {
   const form = $('new-section-form');
   form.hidden = !form.hidden;
+  sectionDraftVersion++;
   if (!form.hidden) $('new-section-name').focus();
 });
 
 $('btn-create-section').addEventListener('click', async () => {
+  if (creatingSection) return;
   const notebookId = $('new-section-notebook').value;
   const name = $('new-section-name').value.trim();
   $('new-section-msg').hidden = true;
@@ -391,18 +401,46 @@ $('btn-create-section').addEventListener('click', async () => {
     showError('new-section-msg', 'A section name cannot contain  ?  *  \\  /  :  <  >  |  &  #  %  ~');
     return;
   }
-  $('btn-create-section').disabled = true;
-  $('btn-create-section').textContent = 'Creating…';
+  const button = $('btn-create-section');
+  const step = stepVersion;
+  const draft = sectionDraftVersion;
+  const load = notebookLoad;
+  const ownsStep = () => step === stepVersion;
+  const canSelect = () => ownsStep() && draft === sectionDraftVersion && load === notebookLoad &&
+    $('new-section-name').value.trim() === name && $('new-section-notebook').value === notebookId &&
+    !$('notebooks').contains(document.activeElement);
+  creatingSection = true;
+  button.setAttribute('aria-disabled', 'true');
+  button.textContent = 'Creating section…';
+  showError('new-section-msg', 'Creating section… ' + name);
   try {
-    const sec = await api.createSection({ notebookId, name });
+    const section = await api.createSection({ notebookId, name });
+    if (!ownsStep()) return;
+    if (section?.refused) {
+      showError('new-section-msg', 'Couldn’t create the section. Check the notebook and try again.');
+      return;
+    }
+    if (!section?.id) throw new Error('Unconfirmed section');
+    showError('new-section-msg', section.alreadyExists
+      ? 'This section is already in the notebook. Click Refresh to see it.'
+      : 'Section created. Click Refresh to see it.');
+    if (!canSelect()) return;
+
+    let notebooks;
+    try { notebooks = await api.listNotebooks(); } catch { return; }
+    if (!canSelect() || !notebooks?.some(nb => nb.sections?.some(sec => sec.id === section.id))) return;
+    renderNotebooks(notebooks, section.id);
+    $('new-section-notebook').value = notebookId;
     $('new-section-name').value = '';
-    // Reload so the new section appears in the list, and auto-select it.
-    await loadNotebooks(sec && sec.id);
-  } catch (err) {
-    showError('new-section-msg', friendlyError(err && err.message, 'createsection'));
+    showError('new-section-msg', '');
+  } catch {
+    if (ownsStep()) {
+      showError('new-section-msg', 'Click Refresh and check whether the section was created before trying again.');
+    }
   } finally {
-    $('btn-create-section').disabled = false;
-    $('btn-create-section').textContent = 'Create';
+    creatingSection = false;
+    button.setAttribute('aria-disabled', 'false');
+    button.textContent = 'Create';
   }
 });
 
