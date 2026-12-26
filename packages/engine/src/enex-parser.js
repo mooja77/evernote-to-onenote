@@ -11,7 +11,7 @@ const os = require('os');
 // the original 100MB number was overly cautious.
 const MAX_FILE_SIZE_BYTES = 500 * 1024 * 1024;
 
-async function parseEnexFile(filePath) {
+async function parseEnexFile(filePath, { onSource } = {}) {
   const stat = fs.statSync(filePath);
   if (stat.size > MAX_FILE_SIZE_BYTES) {
     throw new Error(`ENEX file too large (${(stat.size / 1024 / 1024).toFixed(0)}MB > 500MB limit): ${filePath}`);
@@ -28,6 +28,7 @@ async function parseEnexFile(filePath) {
     );
   }
   const xml = await fs.promises.readFile(filePath, 'utf8');
+  onSource?.(xml);
   const parser = new xml2js.Parser({ explicitArray: false, explicitCharkey: true });
   const result = await parser.parseStringPromise(xml);
   const enExport = result['en-export'];

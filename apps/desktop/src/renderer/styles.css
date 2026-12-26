@@ -582,3 +582,7 @@ button:not(:disabled):active { transform: translateY(1px); }
     transition-duration: 0.001ms !important;
   }
 }
+
+#done-error-details { margin: 0.75rem 0; }
+#done-error-details summary { cursor: pointer; }
+#done-error-list { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }

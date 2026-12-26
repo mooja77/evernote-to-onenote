@@ -5,10 +5,10 @@ Use your browser's page search (`Ctrl+F` or `Cmd+F`) to find an error or keyword
 ## Start in five steps
 
 1. Export one Evernote notebook as an `.enex` file.
-2. Sign in to the Microsoft account that owns the target OneNote.
-3. Choose the `.enex` file and target section. The app then spells out the destination (account, notebook and section) before you press Start import.
-4. Start the import and keep the app open.
-5. Open OneNote and check the imported pages.
+2. Choose the file in Evernote to OneNote and sign in to the Microsoft account where you want the new pages.
+3. Open a notebook and choose a section. Check the account, notebook and section before you press **Start import**.
+4. Keep the app open until it finishes. To pause, choose **Stop** and let the current note finish.
+5. Choose **Open in OneNote**. The result screen shows the notebook and section name.
 
 Progress is stored after every successful note. If the app, network, or computer stops, choose the same file and section again. Verified pages are skipped.
 
@@ -35,15 +35,20 @@ Cancel and retry. Use the Microsoft account that owns the target OneNote. The de
 
 ### The import stopped
 
-Start again with the same file and section. Desktop imports and CLI `--resume` both use a durable progress ledger and verify recorded pages before skipping them.
+Choose **Continue import** on the result screen. If you closed the app, reopen it and choose the same file and section. The app checks recorded pages before sending the rest.
 
 ### OneDrive says 507 or storage full
 
 Free OneDrive space, then retry. Finished notes remain recorded.
 
-### Notes are missing
+### Some notes need attention
 
-Run `evernote-to-onenote --verify` in the CLI, or rerun the same desktop import. A missing recorded page is imported again.
+Open **See notes that need attention** to find each note and what to do. After fixing the problem, choose **Retry unfinished notes**. Keep the original Evernote export until you've checked the pages in OneNote.
+
+If OneNote may already have the page, open the destination and check for the name shown.
+The app holds that note back on a retry. If the page is missing, export just that note from
+Evernote and import it into a new section. You can move the page to the original section
+in OneNote after checking it.
 
 ### Evernote v11 local-cache import does not work
 

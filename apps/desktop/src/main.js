@@ -8,6 +8,11 @@ const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  return;
+}
+
 // The engine reads these env vars at require-time to decide where to keep the
 // MSAL token cache and the resume ledger — so they MUST be set before any
 // engine module is required below. userData = %APPDATA%/Evernote to OneNote.
@@ -23,6 +28,8 @@ const { runImport } = require('./import-runner');
 let mainWindow = null;
 let importCancelRequested = false;
 let importing = false;
+let closeAfterImport = false;
+const sectionLinks = new Map();
 
 function assertTrustedRenderer(event) {
   const expected = pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href;
@@ -59,6 +66,8 @@ function createWindow() {
   // Guard against closing the window mid-import.
   mainWindow.on('close', (e) => {
     if (!importing) return;
+    e.preventDefault();
+    if (closeAfterImport) return;
     const choice = dialog.showMessageBoxSync(mainWindow, {
       type: 'question',
       buttons: ['Keep importing', 'Stop and close'],
@@ -66,12 +75,21 @@ function createWindow() {
       cancelId: 0,
       title: 'Import in progress',
       message: 'An import is still running.',
-      detail: 'If you close now the import stops. You can run it again later — notes already imported are skipped.',
+      detail: 'The app will finish the current note before closing. To continue later, choose the same file and section.',
     });
-    if (choice === 0) e.preventDefault();
+    if (choice === 1) {
+      closeAfterImport = true;
+      importCancelRequested = true;
+      mainWindow.webContents.send('import:progress', { phase: 'stopping' });
+    }
   });
   mainWindow.on('closed', () => { mainWindow = null; });
 }
+
+app.on('second-instance', () => {
+  if (mainWindow?.isMinimized()) mainWindow.restore();
+  mainWindow?.focus();
+});
 
 app.whenReady().then(() => {
   createWindow();
@@ -98,34 +116,64 @@ ipcMain.handle('auth:status', async () => {
   }
 });
 
-// Start the interactive sign-in. MSAL opens the user's system browser to the
-// Microsoft sign-in page (authorization-code flow with PKCE) and catches the
-// result on a localhost loopback port; this call resolves once that completes.
-ipcMain.handle('auth:signIn', async () => {
+// Keep one Microsoft sign-in in flight. If a browser tab was closed, reopen
+// the same outstanding request so an older attempt cannot overtake the new one.
+let signInRequest;
+let signInUrl;
+ipcMain.handle('auth:signIn', async (event) => {
+  assertTrustedRenderer(event);
   try {
-    await auth.getAuthenticatedToken({
-      openBrowser: async (url) => { await shell.openExternal(url); },
-    });
-    return { signedIn: true, account: await auth.getSignedInAccount() };
+    const active = signInRequest;
+    if (active) {
+      if (signInUrl) await shell.openExternal(signInUrl);
+      return await active;
+    }
+    signInRequest = auth.getAuthenticatedToken({
+      openBrowser: async (url) => {
+        signInUrl = url;
+        await shell.openExternal(url);
+      },
+    }).then(async () => ({ signedIn: true, account: await auth.getSignedInAccount() }))
+      .finally(() => {
+        signInRequest = null;
+        signInUrl = null;
+      });
+    return await signInRequest;
   } catch (err) {
     return { signedIn: false, error: err.message };
   }
 });
 
 ipcMain.handle('auth:signOut', async () => {
+  sectionLinks.clear();
   try { fs.unlinkSync(process.env.E2O_MSAL_CACHE); } catch { /* already gone */ }
   return { signedIn: false };
 });
 
-// Open the user's OneNote in their browser — used from the Done screen.
-ipcMain.handle('app:openOneNote', async () => {
-  await shell.openExternal('https://www.onenote.com/notebooks');
+// Only open a section link received from Graph, never a renderer-supplied URL.
+ipcMain.handle('app:openOneNote', async (event, sectionId) => {
+  assertTrustedRenderer(event);
+  const target = sectionLinks.get(sectionId) || 'https://www.onenote.com/notebooks';
+  await shell.openExternal(target);
 });
+
+function rememberSectionLink(section) {
+  const href = section.links?.oneNoteWebUrl?.href;
+  if (!href) return;
+  try {
+    const url = new URL(href);
+    if (url.protocol === 'https:' &&
+        /(^|\.)(onenote\.com|sharepoint\.com|sharepoint\.us)$/.test(url.hostname)) {
+      sectionLinks.set(section.id, url.href);
+    }
+  } catch { /* an unavailable web link falls back to the notebook list */ }
+}
 
 // External destinations are fixed here rather than accepting an arbitrary URL
 // from the renderer. This keeps the sandboxed help surface useful without
 // turning it into a general-purpose navigation bridge.
 const RESOURCE_URLS = Object.freeze({
+  exportGuide: 'https://help.evernote.com/hc/en-us/articles/209005557-Export-Notes-and-Notebooks-as-ENEX-or-HTML',
   help: 'https://github.com/mooja77/evernote-to-onenote/blob/main/docs/HELP.md',
   cli: 'https://github.com/mooja77/evernote-to-onenote/tree/main/packages/cli#readme',
   example: 'https://raw.githubusercontent.com/mooja77/evernote-to-onenote/main/examples/safe-example.enex',
@@ -170,16 +218,17 @@ ipcMain.handle('onenote:notebooks', async () => {
     try {
       return await client.listSections(nb.id);
     } catch {
-      return []; // a notebook we can't read — show it with no sections
+      return null;
     }
   });
   return notebooks.map((nb, i) => ({
     id: nb.id,
     name: nb.displayName || '(untitled notebook)',
-    sections: (sectionLists[i] || []).map((s) => ({
-      id: s.id,
-      name: s.displayName || '(untitled section)',
-    })),
+    sectionsUnavailable: sectionLists[i] === null,
+    sections: (sectionLists[i] || []).map((s) => {
+      rememberSectionLink(s);
+      return { id: s.id, name: s.displayName || '(untitled section)' };
+    }),
   }));
 });
 
@@ -202,7 +251,7 @@ ipcMain.handle('onenote:createSection', async (event, args = {}) => {
 
 ipcMain.handle('import:start', async (event, args = {}) => {
   assertTrustedRenderer(event);
-  const { enexPath, sectionId, force } = args;
+  const { enexPath, sectionId } = args;
   if (importing) return { ok: false, error: 'An import is already running.' };
   if (typeof enexPath !== 'string' || path.extname(enexPath).toLowerCase() !== '.enex' || !fs.existsSync(enexPath)) {
     return { ok: false, error: 'Choose a valid Evernote .enex export file.' };
@@ -216,7 +265,7 @@ ipcMain.handle('import:start', async (event, args = {}) => {
     const summary = await runImport({
       enexPath,
       sectionId,
-      force: !!force,
+      copyKey: typeof args.copyKey === 'string' ? args.copyKey : undefined,
       getToken,
       shouldCancel: () => importCancelRequested,
       onProgress: (evt) => {
@@ -228,6 +277,10 @@ ipcMain.handle('import:start', async (event, args = {}) => {
     return { ok: false, error: err.message };
   } finally {
     importing = false;
+    if (closeAfterImport) {
+      closeAfterImport = false;
+      mainWindow?.close();
+    }
   }
 });
 

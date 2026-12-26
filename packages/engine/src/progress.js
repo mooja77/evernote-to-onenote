@@ -11,21 +11,24 @@ const GRAPH_PAGES_BASE = 'https://graph.microsoft.com/v1.0/me/onenote/pages';
 // silently ignore unknown top-level keys.
 const PROGRESS_SCHEMA_VERSION = 2;
 
-function loadProgress() {
+function loadProgress({ strict = false } = {}) {
+  function unreadable(reason) {
+    if (strict) throw new Error('Saved import history could not be read: ' + reason);
+    console.warn('  ⚠ ' + reason + ' Starting fresh.');
+    return emptyProgress();
+  }
   if (!fs.existsSync(PROGRESS_FILE)) return emptyProgress();
   let raw;
   try {
     raw = JSON.parse(fs.readFileSync(PROGRESS_FILE, 'utf8'));
   } catch {
-    console.warn('  ⚠ progress.json could not be read (corrupt or truncated). Starting fresh.');
-    console.warn('    If you had a partial import, run --verify after the next import to reconcile.');
-    return emptyProgress();
+    if (!strict) console.warn('    If you had a partial import, run --verify after the next import to reconcile.');
+    return unreadable('progress.json could not be read (corrupt or truncated).');
   }
 
   // Schema sanity checks — guard against partially-written or hand-edited files.
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    console.warn('  ⚠ progress.json has unexpected structure. Starting fresh.');
-    return emptyProgress();
+    return unreadable('progress.json has unexpected structure.');
   }
 
   if (!raw.version || raw.version < 2) {
@@ -34,8 +37,7 @@ function loadProgress() {
 
   // Ensure files map is present and is an object.
   if (!raw.files || typeof raw.files !== 'object' || Array.isArray(raw.files)) {
-    console.warn('  ⚠ progress.json is missing the files map. Starting fresh.');
-    return emptyProgress();
+    return unreadable('progress.json is missing the files map.');
   }
 
   // v1.3.0: ensure inProgressUploads exists. Older v2 files don't have it.
@@ -43,6 +45,10 @@ function loadProgress() {
   // continues to write {version: 3, ...} after any successful import run.
   if (!raw.inProgressUploads || typeof raw.inProgressUploads !== 'object' || Array.isArray(raw.inProgressUploads)) {
     raw.inProgressUploads = {};
+  }
+  if (strict && raw.pendingDesktopPages !== undefined &&
+      (!raw.pendingDesktopPages || typeof raw.pendingDesktopPages !== 'object' || Array.isArray(raw.pendingDesktopPages))) {
+    return unreadable('progress.json has an invalid pending-pages map.');
   }
   return raw;
 }
@@ -216,7 +222,7 @@ function markAttachmentCompleted(progress, filename, noteKey, hash) {
 //               auth was cascading-failing; treating AuthError as "missing"
 //               generated 146 unnecessary duplicate-attempt POSTs that all
 //               also failed. When we can't verify, assume exists and skip.
-async function verifyImport(progress, filename, noteKey, client) {
+async function verifyImport(progress, filename, noteKey, client, expectedSectionId) {
   if (!isImported(progress, filename, noteKey)) return 'missing';
   const entry = progress.files[filename].imported[noteKey];
   const pageId = entry && entry.onenote_page_id;
@@ -230,7 +236,11 @@ async function verifyImport(progress, filename, noteKey, client) {
         headers: { Authorization: `Bearer ${token}` },
         signal: controller.signal,
       });
-      if (res.ok) return 'exists';
+      if (res.ok) {
+        if (expectedSectionId == null) return 'exists';
+        const page = await res.json();
+        return page?.parentSection?.id === expectedSectionId ? 'exists' : 'unknown';
+      }
       if (res.status === 404) return 'missing';
       // 401, 403, 429, 5xx — unknown state. Don't re-import.
       return 'unknown';

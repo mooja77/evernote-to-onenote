@@ -295,3 +295,24 @@ test('PROGRESS_FILE honours E2O_PROGRESS_FILE override', () => {
   if (prev === undefined) delete process.env.E2O_PROGRESS_FILE; else process.env.E2O_PROGRESS_FILE = prev;
   delete require.cache[require.resolve('../src/progress.js')];
 });
+
+test('desktop verification checks the page section', async () => {
+  const fetchPath = require.resolve('node-fetch');
+  const progressPath = require.resolve('../src/progress.js');
+  const originalFetch = require.cache[fetchPath];
+  const originalProgress = require.cache[progressPath];
+  require.cache[fetchPath] = { exports: async () => ({
+    ok: true, json: async () => ({ parentSection: { id: 'destination' } }),
+  }) };
+  delete require.cache[progressPath];
+  try {
+    const { verifyImport } = require(progressPath);
+    const progress = { files: { source: { imported: { note: { onenote_page_id: 'p1' } } } } };
+    const client = { getToken: async () => 'fixture' };
+    assert.strictEqual(await verifyImport(progress, 'source', 'note', client, 'destination'), 'exists');
+    assert.strictEqual(await verifyImport(progress, 'source', 'note', client, 'another-section'), 'unknown');
+  } finally {
+    require.cache[fetchPath] = originalFetch;
+    require.cache[progressPath] = originalProgress;
+  }
+});

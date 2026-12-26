@@ -35,6 +35,7 @@ function yearFromCreated(created) {
  * @param {string}   [o.defaultSectionName]
  * @param {boolean}  [o.dryRun]
  * @param {boolean}  [o.resume]
+ * @param {Function} [o.beforePageWrite] Wraps page creation to record an in-flight write.
  * @param {boolean}  [o.forceReimport]
  * @param {boolean}  [o.yearSections]
  * @param {string}   [o.tagsStrategy]        'page-metadata' | 'section-groups'
@@ -53,6 +54,7 @@ async function importNotes(o) {
   const {
     notes, filename, client, notebook, progress, noteKeyFn, targetSection = null,
     defaultSectionName, dryRun = false, resume = false, forceReimport = false,
+    beforePageWrite = (_key, write) => write(),
     yearSections = false, tagsStrategy = 'page-metadata', onConflict = null,
     askConflict = null, concurrency = 1, globalBackoff = null, preserveMetadata = true,
     onEvent = () => {},
@@ -152,11 +154,12 @@ async function importNotes(o) {
       const meta = preserveMetadata ? { created: note.created, author: note.author, sourceUrl: note.sourceUrl } : null;
       const page = toOneNoteHtml(effectiveTitle, html, meta);
 
+      const createPage = () => beforePageWrite(key, () => usedResources.length > 0
+        ? client.createPageWithAttachments(sectionRef.section.id, effectiveTitle, page, usedResources)
+        : client.createPage(sectionRef.section.id, effectiveTitle, page));
       let pageId;
       try {
-        const created = usedResources.length > 0
-          ? await client.createPageWithAttachments(sectionRef.section.id, effectiveTitle, page, usedResources)
-          : await client.createPage(sectionRef.section.id, effectiveTitle, page);
+        const created = await createPage();
         pageId = created && created.id;
       } catch (apiErr) {
         if ((String(apiErr.code) === '30102' || apiErr.message.includes('30102')) && !targetSection && notebook && notebook.id) {
@@ -164,9 +167,7 @@ async function importNotes(o) {
           const newName = `${sectionRef.baseName} (${sectionRef.overflowCount})`;
           onEvent({ type: 'sectionOverflow', newName, ...ctx });
           sectionRef.section = await client.createSection(notebook.id, newName);
-          const created = usedResources.length > 0
-            ? await client.createPageWithAttachments(sectionRef.section.id, effectiveTitle, page, usedResources)
-            : await client.createPage(sectionRef.section.id, effectiveTitle, page);
+          const created = await createPage();
           pageId = created && created.id;
         } else throw apiErr;
       }
@@ -186,7 +187,7 @@ async function importNotes(o) {
       // unverified and performs the real import instead of issuing a lookup
       // for "dry-run-page-id".
       markImported(progress, filename, key, dryRun ? null : (pageId || null));
-      await saveProgress(progress);
+      await saveProgress(progress, key);
       onEvent({ type: 'noteImported', pageId: pageId || null, tags: note.tags || [], dryRun, ...ctx });
       counts.succeeded++;
     } catch (err) {

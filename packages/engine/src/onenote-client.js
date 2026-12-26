@@ -17,8 +17,9 @@ const BACKOFF_BASE_MS = 1000;
 const BACKOFF_MAX_MS = 60_000;
 
 class OneNoteClient {
-  constructor({ getToken, accessToken, dryRun = false, globalBackoff = null } = {}) {
+  constructor({ getToken, accessToken, dryRun = false, globalBackoff = null, protectPageWrites = false } = {}) {
     this.dryRun = dryRun;
+    this._protectPageWrites = protectPageWrites;
     this._globalBackoff = globalBackoff;
     if (getToken) {
       this._getToken = getToken;
@@ -38,6 +39,15 @@ class OneNoteClient {
 
   async getToken(forceRefresh = false) {
     return this._token(forceRefresh);
+  }
+
+  async _pageWriteToken(forceRefresh = false) {
+    try {
+      return await this._token(forceRefresh);
+    } catch (error) {
+      if (!this._protectPageWrites) throw error;
+      throw Object.assign(new Error('Microsoft authentication failed before the page was sent', { cause: error }), { httpStatus: 401 });
+    }
   }
 
   // ─── Public write methods ────────────────────────────────────────────────
@@ -74,7 +84,7 @@ class OneNoteClient {
       return { id: 'dry-run-page-id', title };
     }
     const url = `${GRAPH_BASE}/sections/${sectionId}/pages`;
-    const token = await this._token();
+    const token = await this._pageWriteToken();
     return this._fetchWithRetry(url, {
       method: 'POST',
       headers: {
@@ -100,7 +110,7 @@ class OneNoteClient {
     }
 
     const url = `${GRAPH_BASE}/sections/${sectionId}/pages`;
-    const token = await this._token();
+    const token = await this._pageWriteToken();
     return this._fetchWithRetry(url, () => {
       const form = new FormData();
       // Every retry needs a new stream and its matching multipart boundary.
@@ -217,10 +227,12 @@ class OneNoteClient {
   async _fetchWithRetry(url, options, attempt = 1, refreshed = false) {
     // A factory is required for stream bodies: form-data streams cannot be sent twice.
     const requestOptions = typeof options === 'function' ? options() : options;
+    const method = requestOptions.method || 'GET';
+    const protectedWrite = this._protectPageWrites && method === 'POST' && url.endsWith('/pages');
     const start = Date.now();
     let res;
     try {
-      res = await fetch(url, requestOptions);
+      res = await fetch(url, protectedWrite ? { ...requestOptions, signal: AbortSignal.timeout(90_000) } : requestOptions);
     } catch (networkErr) {
       // The server may have accepted a POST before the connection failed.
       // Retrying it blindly can create duplicate pages.
@@ -235,12 +247,11 @@ class OneNoteClient {
     }
 
     const duration = Date.now() - start;
-    const method = requestOptions.method || 'GET';
     console.log(`  [api] ${method} ${url} → ${res.status} (${duration}ms)`);
 
     if (res.status === 429) {
       if (attempt > MAX_RETRIES) {
-        throw new Error(`OneNote API rate limit exceeded after ${MAX_RETRIES} retries`);
+        throw httpError(`OneNote API rate limit exceeded after ${MAX_RETRIES} retries`, 429);
       }
       const retryAfterMs = retryAfterDelayMs(res.headers);
       const delay = retryAfterMs ?? backoffDelay(attempt);
@@ -253,10 +264,10 @@ class OneNoteClient {
 
     if (res.status === 401) {
       if (refreshed) {
-        throw new Error('OneNote API 401 after token refresh — authentication failed');
+        throw httpError('OneNote API 401 after token refresh — authentication failed', 401);
       }
       console.warn('  [auth] 401 received — refreshing token and retrying');
-      const freshToken = await this._token(true);
+      const freshToken = protectedWrite ? await this._pageWriteToken(true) : await this._token(true);
       const refreshedOptions = () => {
         const next = typeof options === 'function' ? options() : options;
         return { ...next, headers: { ...next.headers, Authorization: `Bearer ${freshToken}` } };
@@ -265,6 +276,7 @@ class OneNoteClient {
     }
 
     if (res.status === 409) {
+      if (protectedWrite) throw httpError('OneNote rejected the page because of a conflict (409)', 409);
       if (attempt > MAX_RETRIES) {
         const errBody = await res.text();
         throw new Error(`OneNote API conflict (409) after ${MAX_RETRIES} retries: ${errBody.slice(0, 200)}`);
@@ -276,6 +288,7 @@ class OneNoteClient {
     }
 
     if (res.status === 503) {
+      if (protectedWrite) throw httpError('OneNote page outcome is unknown after a 503 response', 503);
       if (attempt > MAX_RETRIES) throw new Error('OneNote API 503 after max retries');
       const retryAfter503Ms = retryAfterDelayMs(res.headers);
       const delay = retryAfter503Ms ?? backoffDelay(attempt);
@@ -289,21 +302,22 @@ class OneNoteClient {
       let graphCode;
       try { graphCode = JSON.parse(body).error?.code; } catch { /* non-JSON response */ }
       if (String(graphCode) === '30102' || /\b30102\b/.test(body)) {
-        const error = new Error(`OneNote section capacity exceeded (30102): ${body.slice(0, 500)}`);
+        const error = httpError(`OneNote section capacity exceeded (30102): ${body.slice(0, 500)}`, 507);
         error.code = '30102';
         throw error;
       }
-      throw new Error(
+      throw httpError(
         'OneDrive storage full (507 Insufficient Storage). ' +
         'Free up space at https://onedrive.live.com before retrying. ' +
-        `Import progress has been saved and can be resumed with --resume. ${body.slice(0, 200)}`
+        `Import progress has been saved and can be resumed with --resume. ${body.slice(0, 200)}`,
+        507
       );
     }
 
     if (!res.ok) {
       const body = await res.text();
       const excerpt = body.length > 500 ? body.slice(0, 500) + '…' : body;
-      throw new Error(`OneNote API error ${res.status}: ${excerpt}`);
+      throw httpError(`OneNote API error ${res.status}: ${excerpt}`, res.status);
     }
 
     const contentType = res.headers.get('content-type') || '';
@@ -312,6 +326,10 @@ class OneNoteClient {
     }
     return res.text();
   }
+}
+
+function httpError(message, httpStatus) {
+  return Object.assign(new Error(message), { httpStatus });
 }
 
 function backoffDelay(attempt) {
