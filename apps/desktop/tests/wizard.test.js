@@ -75,6 +75,24 @@ test('first launch starts with the Evernote file and asks for Microsoft sign-in 
   assert.equal(elements.get('step-section').hidden, false);
 });
 
+test('the wizard explains when an older saved sign-in could not be protected', async () => {
+  const { elements, click } = startWizard({
+    authStatus: async () => ({
+      signedIn: true, account: { name: 'Test account' }, storageWarning: 'older-sign-in',
+    }),
+    signOut: async () => ({ signedIn: false }),
+  });
+  await click('btn-pick');
+  await click('btn-file-next');
+  assert.equal(elements.get('step-section').hidden, false);
+  const notice = elements.get('signin-storage-warning');
+  assert.ok(notice, 'Expected a sign-in storage notice');
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /signed in.*older saved sign-in/i);
+  await click('btn-signout');
+  assert.equal(notice.hidden, true);
+});
+
 test('progress counts completed notes and a stopped import can continue in the same section', async () => {
   const calls = [];
   let reads = 0;

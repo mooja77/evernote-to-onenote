@@ -9,6 +9,7 @@ const { safeStorage } = require('electron');
 // under app.getPath('userData'). Falls back to the package dir otherwise.
 const CACHE_FILE = process.env.E2O_MSAL_CACHE || path.resolve(__dirname, '..', 'msal-cache.json');
 const TOKEN_FILE = path.resolve(__dirname, '..', '.access-token');
+const cacheState = {};
 
 const SCOPES = ['Notes.Create', 'Notes.ReadWrite', 'Notes.Read', 'User.Read'];
 
@@ -44,9 +45,10 @@ const ERROR_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 // This handles users who authenticated with a different client ID in a prior session.
 function detectClientId() {
   if (process.env.MSAL_CLIENT_ID) return process.env.MSAL_CLIENT_ID;
-  if (!fs.existsSync(CACHE_FILE)) return DEFAULT_CLIENT_ID;
   try {
-    const cache = JSON.parse(readCache());
+    const saved = readCache();
+    if (!saved) return DEFAULT_CLIENT_ID;
+    const cache = JSON.parse(saved.serialized);
     const clients = new Set([
       ...Object.values(cache.RefreshToken || {}).map(t => t.client_id),
       ...Object.values(cache.AccessToken || {}).map(t => t.client_id),
@@ -57,31 +59,39 @@ function detectClientId() {
 }
 
 function readCache() {
+  if (cacheState.unsaved !== undefined) return { serialized: cacheState.unsaved };
+  if (!fs.existsSync(CACHE_FILE)) return null;
   const raw = fs.readFileSync(CACHE_FILE, 'utf8');
-  try {
-    const envelope = JSON.parse(raw);
-    if (envelope && envelope.encrypted === true && typeof envelope.data === 'string') {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure credential storage is unavailable.');
-      return safeStorage.decryptString(Buffer.from(envelope.data, 'base64'));
-    }
-  } catch (err) {
-    if (/Secure credential storage/.test(err.message)) throw err;
-    // A legacy cache is the raw MSAL JSON and is returned below.
+  const envelope = JSON.parse(raw);
+  if (envelope?.encrypted === true) {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure credential storage is unavailable.');
+    return { serialized: safeStorage.decryptString(Buffer.from(envelope.data, 'base64')) };
   }
-  return raw;
+  return { serialized: raw, legacy: true };
 }
 
-function writeCache(serialized) {
-  if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error('Secure credential storage is unavailable; the sign-in session was not saved.');
-  }
-  const envelope = JSON.stringify({
-    encrypted: true,
-    data: safeStorage.encryptString(serialized).toString('base64'),
-  });
+function saveCache(serialized, legacy = false) {
   const tmp = CACHE_FILE + '.tmp';
-  fs.writeFileSync(tmp, envelope, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, CACHE_FILE);
+  try {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure credential storage is unavailable.');
+    const envelope = JSON.stringify({
+      encrypted: true,
+      data: safeStorage.encryptString(serialized).toString('base64'),
+    });
+    fs.writeFileSync(tmp, envelope, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, CACHE_FILE);
+    cacheState.unsaved = undefined;
+    cacheState.storageWarning = undefined;
+  } catch {
+    cacheState.unsaved = serialized;
+    if (legacy || cacheState.storageWarning === 'older-sign-in') {
+      cacheState.storageWarning = 'older-sign-in';
+    } else {
+      cacheState.storageWarning = 'sign-in-not-saved';
+    }
+    console.warn('[auth] Could not save the sign-in securely.');
+    try { fs.rmSync(tmp, { force: true }); } catch { /* keep the original file */ }
+  }
 }
 
 function buildMsalApp() {
@@ -100,23 +110,18 @@ function buildMsalApp() {
 function buildCachePlugin() {
   return {
     beforeCacheAccess: async (cacheContext) => {
-      if (fs.existsSync(CACHE_FILE)) {
-        try {
-          cacheContext.tokenCache.deserialize(readCache());
-        } catch {
-          // Corrupted or unreadable cache — MSAL will start fresh and re-authenticate
-        }
+      try {
+        const saved = readCache();
+        if (!saved) return;
+        cacheContext.tokenCache.deserialize(saved.serialized);
+        if (saved.legacy) saveCache(saved.serialized, true);
+      } catch {
+        // Corrupted or unreadable cache — MSAL will start fresh and re-authenticate
       }
     },
     afterCacheAccess: async (cacheContext) => {
       if (cacheContext.cacheHasChanged) {
-        try {
-          writeCache(cacheContext.tokenCache.serialize());
-        } catch (err) {
-          console.warn(`[auth] Failed to persist token cache: ${err.message}`);
-          const tmp = CACHE_FILE + '.tmp';
-          try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-        }
+        saveCache(cacheContext.tokenCache.serialize());
       }
     },
   };
@@ -182,4 +187,16 @@ function getTokenFromFile() {
   return null;
 }
 
-module.exports = { getAuthenticatedToken, runAuthFlow, getSignedInAccount, getTokenFromFile, TOKEN_FILE };
+function getStorageWarning() {
+  return cacheState.storageWarning;
+}
+
+function clearSavedSession() {
+  cacheState.unsaved = undefined;
+  cacheState.storageWarning = undefined;
+  fs.rmSync(CACHE_FILE, { force: true });
+}
+
+module.exports = {
+  getAuthenticatedToken, runAuthFlow, getSignedInAccount, getStorageWarning, clearSavedSession, getTokenFromFile, TOKEN_FILE,
+};

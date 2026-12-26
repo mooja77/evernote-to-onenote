@@ -107,10 +107,15 @@ app.on('window-all-closed', () => {
 
 // Is there a usable saved Microsoft session? Returns the account too, so the
 // UI can show "Signed in as …".
+async function signedInStatus() {
+  const account = await auth.getSignedInAccount();
+  return { signedIn: true, account, storageWarning: auth.getStorageWarning() };
+}
+
 ipcMain.handle('auth:status', async () => {
   try {
     await auth.getAuthenticatedToken({ noInteractive: true });
-    return { signedIn: true, account: await auth.getSignedInAccount() };
+    return await signedInStatus();
   } catch {
     return { signedIn: false };
   }
@@ -133,7 +138,7 @@ ipcMain.handle('auth:signIn', async (event) => {
         signInUrl = url;
         await shell.openExternal(url);
       },
-    }).then(async () => ({ signedIn: true, account: await auth.getSignedInAccount() }))
+    }).then(signedInStatus)
       .finally(() => {
         signInRequest = null;
         signInUrl = null;
@@ -146,7 +151,7 @@ ipcMain.handle('auth:signIn', async (event) => {
 
 ipcMain.handle('auth:signOut', async () => {
   sectionLinks.clear();
-  try { fs.unlinkSync(process.env.E2O_MSAL_CACHE); } catch { /* already gone */ }
+  try { auth.clearSavedSession(); } catch { /* leave the saved file in place */ }
   return { signedIn: false };
 });
 

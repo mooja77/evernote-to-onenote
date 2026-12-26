@@ -114,10 +114,17 @@ function friendlyError(raw, context) {
 
 // Set the "Signed in as ..." text and the signed-in flag. goStep controls
 // whether the bar is actually visible.
-function setAccount(account) {
+function setAccount(account, storageWarning) {
   const who = account && (account.username || account.name);
   signedIn = !!who;
   if (who) $('account-who').textContent = 'Signed in as ' + who;
+  let message = '';
+  if (who && storageWarning === 'older-sign-in') {
+    message = 'You’re signed in for now. The app couldn’t protect your older saved sign-in. Choose Sign out to remove it when you’re done.';
+  } else if (who && storageWarning === 'sign-in-not-saved') {
+    message = 'You’re signed in for now. The app couldn’t save this sign-in securely. You may need to sign in again next time.';
+  }
+  showError('signin-storage-warning', message);
 }
 
 // Spell out exactly where the notes will go before anything is written.
@@ -156,7 +163,7 @@ $('btn-signin').addEventListener('click', async () => {
     const res = await api.signIn();
     if (attempt !== signInAttempt) return; // cancelled or superseded
     if (res && res.signedIn) {
-      setAccount(res.account);
+      setAccount(res.account, res.storageWarning);
       goStep(3);
       await loadNotebooks();
     } else {
@@ -211,7 +218,7 @@ $('btn-file-next').addEventListener('click', async () => {
     $('btn-file-next').textContent = 'Checking Microsoft sign-in…';
     try {
       const session = await api.authStatus();
-      if (session?.signedIn) setAccount(session.account);
+      if (session?.signedIn) setAccount(session.account, session.storageWarning);
     } catch { /* the sign-in screen can still recover */ }
     $('btn-file-next').textContent = 'Next';
     $('btn-file-next').disabled = false;

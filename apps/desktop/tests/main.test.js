@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { pathToFileURL } = require('node:url');
@@ -11,13 +12,15 @@ const vm = require('node:vm');
 const source = path.resolve(__dirname, '../src');
 const rendererUrl = pathToFileURL(path.join(source, 'renderer', 'index.html')).href;
 const main = fs.readFileSync(path.join(source, 'main.js'), 'utf8');
+const authSource = fs.readFileSync(path.join(source, 'auth-desktop.js'), 'utf8');
+const authCore = require('../../../packages/engine/src/auth-core');
 
 async function fakeMain(overrides = {}) {
   const handlers = new Map();
   const app = new EventEmitter();
   Object.assign(app, {
     requestSingleInstanceLock: () => true,
-    getPath: () => path.resolve('fake-profile'),
+    getPath: () => overrides.profile ?? path.resolve('fake-profile'),
     whenReady: async () => {},
   });
   const window = new EventEmitter();
@@ -48,11 +51,11 @@ async function fakeMain(overrides = {}) {
       dialog: { showMessageBoxSync: () => 1 },
       shell: { openExternal: async (target) => { opened.push(target); } },
     },
-    fs: { mkdirSync() {}, existsSync: () => true },
-    './auth-desktop': overrides.auth ?? {},
+    fs: { mkdirSync() {}, existsSync: () => true, unlinkSync: fs.unlinkSync },
+    './auth-desktop': { getStorageWarning: () => undefined, ...overrides.auth },
     './import-runner': { runImport: overrides.runImport },
     'evernote-onenote-engine': {
-      OneNoteClient: function () { return overrides.oneNote; },
+      OneNoteClient: function (options) { return overrides.createOneNote?.(options) ?? overrides.oneNote; },
       runParallel: (items, _limit, _backoff, task) => Promise.all(items.map(task)),
       createGlobalBackoff: () => null,
     },
@@ -137,3 +140,134 @@ test('a section opens its official link and other links fall back to the noteboo
   await call('app:openOneNote', 'bad');
   assert.deepEqual(opened, ['https://work.sharepoint.com/notes', 'https://www.onenote.com/notebooks']);
 });
+
+function savedAccount(name) {
+  return JSON.stringify({ Account: { fixture: { username: name, name } } });
+}
+
+async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs.renameSync } = {}) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'e2o-auth-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const cache = path.join(profile, 'msal-cache.json');
+  const modules = {
+    fs: { ...fs, renameSync },
+    electron: {
+      app: { getPath: () => profile },
+      safeStorage: {
+        isEncryptionAvailable: () => protect,
+        encryptString: (value) => Buffer.from('protected fixture:' + value),
+        decryptString: (value) => value.toString().slice('protected fixture:'.length),
+      },
+    },
+    '@azure/msal-node': {
+      PublicClientApplication: class {
+        constructor({ cache: { cachePlugin } }) {
+          this.plugin = cachePlugin;
+          this.serialized = '{}';
+        }
+
+        getTokenCache() {
+          return {
+            getAllAccounts: async () => {
+              const context = await this.read();
+              await this.plugin.afterCacheAccess(context);
+              return Object.values(JSON.parse(this.serialized).Account || {});
+            },
+          };
+        }
+
+        async read() {
+          const context = {
+            cacheHasChanged: false,
+            tokenCache: {
+              deserialize: (value) => {
+                JSON.parse(value);
+                this.serialized = value;
+              },
+              serialize: () => this.serialized,
+            },
+          };
+          await this.plugin.beforeCacheAccess(context);
+          return context;
+        }
+
+        async finish(context, name) {
+          if (name) {
+            this.serialized = savedAccount(name);
+            context.cacheHasChanged = true;
+          }
+          await this.plugin.afterCacheAccess(context);
+          return { accessToken: 'offline-fixture' };
+        }
+
+        async acquireTokenSilent() {
+          const context = await this.read();
+          return this.finish(context, await refresh?.());
+        }
+
+        async acquireTokenInteractive({ openBrowser }) {
+          const context = await this.read();
+          await openBrowser('https://login.microsoftonline.com/example');
+          return this.finish(context, await signIn());
+        }
+      },
+    },
+    'evernote-onenote-engine': authCore,
+  };
+  const module = { exports: {} };
+  vm.runInNewContext(authSource, {
+    module, Buffer, console: { warn() {} }, __dirname: source,
+    process: { env: { E2O_MSAL_CACHE: cache } },
+    require: (id) => modules[id] ?? require(id),
+  });
+  const { call, opened } = await fakeMain({
+    profile, auth: module.exports,
+    createOneNote: ({ getToken }) => ({
+      listNotebooks: async () => {
+        await getToken();
+        return [{ id: 'notes' }];
+      },
+      listSections: async () => {
+        await getToken();
+        return [];
+      },
+    }),
+  });
+  return {
+    call, opened, cache,
+    savedName() {
+      const { encrypted, data } = JSON.parse(fs.readFileSync(cache, 'utf8'));
+      assert.equal(encrypted, true);
+      const content = Buffer.from(data, 'base64').toString();
+      assert.match(content, /^protected fixture:/);
+      return JSON.parse(content.slice('protected fixture:'.length)).Account.fixture.name;
+    },
+  };
+}
+
+test('opening an older saved sign-in protects it on a cache hit', async (t) => {
+  const { call, cache, savedName } = await offlineAuth(t);
+  fs.writeFileSync(cache, savedAccount('Older fixture'));
+  const status = await call('auth:status');
+  assert.equal(status.signedIn, true);
+  assert.equal(status.account.name, 'Older fixture');
+  assert.equal(savedName(), 'Older fixture');
+});
+
+for (const [label, options] of [
+  ['Windows protection is unavailable', { protect: false }],
+  ['the protected file cannot replace the original', { renameSync() { throw new Error('test rename failure'); } }],
+]) {
+  test(`an older saved sign-in stays usable and unchanged when ${label}`, async (t) => {
+    const { call, cache } = await offlineAuth(t, options);
+    const original = savedAccount('Older fixture');
+    fs.writeFileSync(cache, original);
+    const status = await call('auth:status');
+    assert.equal(status.signedIn, true);
+    assert.equal(status.account.name, 'Older fixture');
+    assert.equal(fs.readFileSync(cache, 'utf8'), original);
+    assert.equal(fs.existsSync(cache + '.tmp'), false);
+    assert.equal(status.storageWarning, 'older-sign-in');
+    assert.equal((await call('onenote:notebooks')).length, 1);
+  });
+}
