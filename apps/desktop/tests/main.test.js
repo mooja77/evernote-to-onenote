@@ -30,7 +30,7 @@ async function fakeMain(overrides = {}) {
   Object.assign(window, {
     webContents: Object.assign(new EventEmitter(), {
       setWindowOpenHandler() {},
-      send: (_name, message) => { sent.push(message.phase); },
+      send: (name, message) => { if (name === 'import:progress') sent.push(message.phase); },
     }),
     loadFile() {},
     removeMenu() {},
@@ -155,12 +155,14 @@ function savedAccount(name) {
   return JSON.stringify({ Account: { fixture: { username: name, name } } });
 }
 
-async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs.renameSync } = {}) {
+async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs.renameSync,
+  rmSync = fs.rmSync, onBrowserPage,
+} = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'e2o-auth-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   const cache = path.join(profile, 'msal-cache.json');
   const modules = {
-    fs: { ...fs, renameSync },
+    fs: { ...fs, renameSync, rmSync },
     electron: {
       app: { getPath: () => profile },
       safeStorage: {
@@ -215,7 +217,8 @@ async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs
           return this.finish(context, await refresh?.());
         }
 
-        async acquireTokenInteractive({ openBrowser }) {
+        async acquireTokenInteractive({ openBrowser, successTemplate, errorTemplate }) {
+          onBrowserPage?.(successTemplate, errorTemplate);
           const context = await this.read();
           await openBrowser('https://login.microsoftonline.com/example');
           return this.finish(context, await signIn());
@@ -340,4 +343,48 @@ test('signing in again immediately saves only the new session', async (t) => {
   assert.equal(results[0].signedIn, false);
   assert.equal(opened.length, 2);
   assert.equal(savedName(), 'New fixture');
+});
+
+for (const suffix of ['', '.tmp']) {
+  test(suffix ? 'a leftover temporary file can be removed after sign-out' :
+    'a locked saved sign-in can be removed after sign-out', async (t) => {
+    let locked;
+    const { call, cache } = await offlineAuth(t, {
+      rmSync(file, options) {
+        if (file === locked) throw new Error('Fixture file is locked');
+        fs.rmSync(file, options);
+      },
+    });
+    fs.writeFileSync(cache, savedAccount('Older fixture'));
+    assert.equal((await call('auth:status')).signedIn, true);
+    fs.writeFileSync(cache + '.tmp', 'Interrupted fixture write');
+    locked = cache + suffix;
+
+    const result = await call('auth:signOut');
+    const status = await call('auth:status');
+    assert.equal(result.signedIn, false);
+    assert.equal(status.signedIn, false);
+    assert.equal(status.cleanupPending, true);
+    assert.equal(fs.existsSync(locked), true);
+    assert.equal(fs.existsSync(cache + (suffix ? '' : '.tmp')), false);
+
+    locked = undefined;
+    assert.equal((await call('auth:signOut')).cleanupPending, false);
+    assert.equal((await call('auth:status')).signedIn, false);
+    assert.equal(fs.existsSync(cache), false);
+    assert.equal(fs.existsSync(cache + '.tmp'), false);
+  });
+}
+
+test('Microsoft callback pages send the user back to the app for the result', async (t) => {
+  let pages;
+  const { call } = await offlineAuth(t, {
+    onBrowserPage: (...templates) => { pages = templates; },
+    signIn: async () => 'Test account',
+  });
+  assert.equal((await call('auth:signIn')).signedIn, true);
+  for (const html of pages) {
+    assert.match(html, /return to the <strong>Evernote to OneNote<\/strong> app to see the result/i);
+    assert.doesNotMatch(html, /signed in|sign.in didn.t complete/i);
+  }
 });

@@ -7,9 +7,11 @@ const $ = (id) => document.getElementById(id);
 const STEPS = { 1: 'step-file', 2: 'step-signin', 3: 'step-section', 4: 'step-import', 5: 'step-done' };
 
 const state = { enexPath: null, enexName: null, sectionId: null, sectionLabel: null };
-let signedIn = false;
+let accountStatus = { signedIn: false };
+let step = 1;
 
 function goStep(n) {
+  step = n;
   for (const id of Object.values(STEPS)) $(id).hidden = true;
   $(STEPS[n]).hidden = false;
   document.querySelectorAll('.stepper .step').forEach((el) => {
@@ -17,9 +19,7 @@ function goStep(n) {
     el.classList.toggle('active', s === n);
     el.classList.toggle('done', s < n);
   });
-  // Account bar: shown when signed in — but hidden during the import (step 4)
-  // so its Sign out button cannot pull the token out from under the run.
-  $('account-bar').hidden = !(signedIn && n !== 4);
+  renderAccount();
   // Move focus to the new step's heading — keyboard and screen-reader users
   // otherwise lose their place when the card swaps out under them.
   const h = $(STEPS[n]).querySelector('h2');
@@ -112,16 +112,32 @@ function friendlyError(raw, context) {
   return 'Sign-in did not finish. Return from the Microsoft page and try again.';
 }
 
-// Set the "Signed in as ..." text and the signed-in flag. goStep controls
-// whether the bar is actually visible.
-function setAccount(account, storageWarning) {
+function showAccount(status) {
+  if (!status || status.superseded || status.revision < accountStatus.revision) return;
+  accountStatus = status;
+  renderAccount();
+}
+
+function renderAccount() {
+  const { phase, signedIn, account, storageWarning, cleanupPending } = accountStatus;
+  const signingIn = phase === 'signing-in';
+  const signingOut = phase === 'signing-out';
   const who = account && (account.username || account.name);
-  signedIn = !!who;
-  if (who) $('account-who').textContent = 'Signed in as ' + who;
+  $('account-who').textContent = signedIn ? (who ? 'Signed in as ' + who : 'Signed in to Microsoft') :
+    signingOut ? 'Signing out…' : signingIn ? 'Signing in…' : '';
+  $('account-bar').hidden = step === 4 || !(signedIn || signingOut || (signingIn && step !== 2));
+  $('btn-signout').hidden = !signedIn;
+  $('btn-signin').disabled = !!(cleanupPending || signingOut || signedIn);
+  $('btn-signin').textContent = signingIn ? 'Reopen Microsoft sign-in' : 'Sign in with Microsoft';
+  $('btn-signin-back').disabled = signingIn;
+  $('signin-wait').hidden = !signingIn;
+  $('btn-signout-retry').hidden = !cleanupPending;
+  showError('signout-error', cleanupPending
+    ? 'You’re signed out for now. A saved sign-in file is still on this computer. Try again to remove it.' : '');
   let message = '';
-  if (who && storageWarning === 'older-sign-in') {
+  if (signedIn && storageWarning === 'older-sign-in') {
     message = 'You’re signed in for now. The app couldn’t protect your older saved sign-in. Choose Sign out to remove it when you’re done.';
-  } else if (who && storageWarning === 'sign-in-not-saved') {
+  } else if (signedIn && storageWarning === 'sign-in-not-saved') {
     message = 'You’re signed in for now. The app couldn’t save this sign-in securely. You may need to sign in again next time.';
   }
   showError('signin-storage-warning', message);
@@ -140,70 +156,51 @@ function updateDestination() {
 
 // ── Step 1: sign in ────────────────────────────────────────────────────
 
-// Each sign-in click bumps this. A click's result — or a Cancel — that no
-// longer matches the current value is ignored, so an abandoned sign-in can
-// never resurface and the UI never looks frozen.
-let signInAttempt = 0;
-
-function resetSignInUi() {
-  $('btn-signin').disabled = false;
-  $('btn-signin-back').disabled = false;
-  $('btn-signin').textContent = 'Sign in with Microsoft';
-  $('signin-wait').hidden = true;
-}
-
 $('btn-signin').addEventListener('click', async () => {
-  const attempt = ++signInAttempt;
   showError('signin-error', '');
-  $('btn-signin').disabled = true;
-  $('btn-signin-back').disabled = true;
-  $('btn-signin').textContent = 'Signing in…';
-  $('signin-wait').hidden = false;
   try {
-    const res = await api.signIn();
-    if (attempt !== signInAttempt) return; // cancelled or superseded
-    if (res && res.signedIn) {
-      setAccount(res.account, res.storageWarning);
+    const status = await api.signIn();
+    if (status.superseded) return;
+    showAccount(status);
+    if (step === 2 && accountStatus.signedIn) {
       goStep(3);
       await loadNotebooks();
-    } else {
-      showError('signin-error', friendlyError(res && res.error, 'signin'));
+    } else if (step === 2 && accountStatus.phase !== 'signing-in') {
+      showError('signin-error', friendlyError(status.error, 'signin'));
     }
   } catch (err) {
-    if (attempt !== signInAttempt) return;
-    showError('signin-error', friendlyError(err && err.message, 'signin'));
-  } finally {
-    if (attempt === signInAttempt) resetSignInUi();
+    showError('signin-error', friendlyError(err.message, 'signin'));
   }
 });
 
-$('btn-signin-cancel').addEventListener('click', () => {
-  signInAttempt++; // invalidate the in-flight attempt
-  resetSignInUi();
-  showError('signin-error', '');
-});
-
+$('btn-signin-cancel').addEventListener('click', () => goStep(1));
 $('btn-signin-back').addEventListener('click', () => goStep(1));
 
-$('btn-signout').addEventListener('click', async () => {
+async function signOut() {
   const button = $('btn-signout');
-  button.disabled = true;
+  const retry = $('btn-signout-retry');
+  button.disabled = retry.disabled = true;
   showError('signout-error', '');
   try {
-    await api.signOut();
+    const status = await api.signOut();
+    showAccount(status);
+    if (status.error) {
+      showError('signout-error', status.error);
+      return;
+    }
+    notebookLoad++;
+    state.sectionId = null;
+    state.sectionLabel = null;
+    goStep(state.enexPath ? 2 : 1);
   } catch {
-    showError('signout-error', 'Could not remove your saved sign-in. Choose Sign out to try again.');
-    return;
+    showError('signout-error', 'Could not check Sign out. Choose Sign out to try again.');
   } finally {
-    button.disabled = false;
+    button.disabled = retry.disabled = false;
   }
-  signInAttempt++;
-  resetSignInUi();
-  setAccount(null);
-  notebookLoad++;
-  state.sectionId = null;
-  goStep(state.enexPath ? 2 : 1);
-});
+}
+
+$('btn-signout').addEventListener('click', signOut);
+$('btn-signout-retry').addEventListener('click', signOut);
 
 // ── Step 2: choose file ────────────────────────────────────────────────
 
@@ -225,17 +222,16 @@ $('btn-pick').addEventListener('click', async () => {
 });
 
 $('btn-file-next').addEventListener('click', async () => {
-  if (!signedIn) {
+  if (!accountStatus.signedIn) {
     $('btn-file-next').disabled = true;
     $('btn-file-next').textContent = 'Checking Microsoft sign-in…';
     try {
-      const session = await api.authStatus();
-      if (session?.signedIn) setAccount(session.account, session.storageWarning);
+      showAccount(await api.authStatus());
     } catch { /* the sign-in screen can still recover */ }
     $('btn-file-next').textContent = 'Next';
     $('btn-file-next').disabled = false;
   }
-  if (signedIn) {
+  if (accountStatus.signedIn) {
     goStep(3);
     await loadNotebooks();
   } else {
@@ -634,4 +630,5 @@ document.querySelectorAll('[data-resource]').forEach((button) => {
 
 // ── Boot ───────────────────────────────────────────────────────────────
 
+api.onAccountChanged(showAccount);
 goStep(1);

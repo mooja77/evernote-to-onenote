@@ -48,6 +48,7 @@
   </div>
   <p class="hint session-notice" id="signin-storage-warning" role="status" hidden></p>
   <p class="error-box session-notice" id="signout-error" role="alert" hidden></p>
+  <button class="btn-link" id="btn-signout-retry" type="button" hidden>Try removing the file again</button>
 
   <main>
     <!-- Step 1: Choose file -->
@@ -86,10 +87,8 @@
       </div>
 
       <div class="signin-wait" id="signin-wait" hidden>
-        <div class="waiting"><span class="spinner"></span>Opening your web browser for sign-in&hellip;</div>
-        <p class="hint">Sign in there and this app continues automatically. If the
-           browser opened behind this window, switch to it. To stop waiting,
-           close the Microsoft sign-in page and come back here.</p>
+        <div class="waiting"><span class="spinner"></span>Waiting for Microsoft sign-in&hellip;</div>
+        <p class="hint">Finish in your browser and come back here. You can go back to your export while you wait.</p>
         <div class="row">
           <button class="btn-ghost" id="btn-signin-cancel" type="button">Stop waiting</button>
         </div>

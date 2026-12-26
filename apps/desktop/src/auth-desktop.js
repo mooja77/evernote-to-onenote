@@ -23,20 +23,13 @@ const AUTHORITY = 'https://login.microsoftonline.com/common';
 // Override via MSAL_CLIENT_ID to use your own registration.
 const DEFAULT_CLIENT_ID = process.env.MSAL_CLIENT_ID || '824932cc-71a6-463e-918b-9623d7d0ca66';
 
-// Pages shown in the user's browser tab once the redirect lands.
-const SUCCESS_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
-<title>Signed in</title></head>
+// MSAL serves this page before the app has the sign-in result.
+const RETURN_TO_APP_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>Return to Evernote to OneNote</title></head>
 <body style="font-family:'Segoe UI',Arial,sans-serif;text-align:center;padding:48px;color:#0f172a">
-<h2>You're signed in</h2>
-<p>Return to the <strong>Evernote to OneNote</strong> app &mdash; it has continued automatically.</p>
+<h2>Return to the app</h2>
+<p>Return to the <strong>Evernote to OneNote</strong> app to see the result.</p>
 <p style="color:#64748b">You can close this tab.</p>
-</body></html>`;
-
-const ERROR_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
-<title>Sign-in problem</title></head>
-<body style="font-family:'Segoe UI',Arial,sans-serif;text-align:center;padding:48px;color:#0f172a">
-<h2>Sign-in didn't complete</h2>
-<p>Close this tab, then click <strong>Sign in with Microsoft</strong> in the app to try again.</p>
 </body></html>`;
 
 // If no MSAL_CLIENT_ID env var is set, detect the client ID from the cache file.
@@ -172,8 +165,8 @@ async function runAuthFlow(openBrowser, active = session) {
       requireCurrentSession(active);
       await openBrowser(url);
     },
-    successTemplate: SUCCESS_HTML,
-    errorTemplate: ERROR_HTML,
+    successTemplate: RETURN_TO_APP_HTML,
+    errorTemplate: RETURN_TO_APP_HTML,
   });
   requireCurrentSession(active);
   return result.accessToken;
@@ -200,14 +193,17 @@ function getStorageWarning() {
 }
 
 function clearSavedSession() {
-  // Detach all outstanding operations before touching the files.
+  // Detach outstanding operations and ignore any old file that stays in place.
   session = { skipDisk: true };
-  try {
-    fs.rmSync(CACHE_FILE, { force: true });
-    session.skipDisk = false;
-  } finally {
-    fs.rmSync(CACHE_FILE + '.tmp', { force: true });
+  let cleanupPending = false;
+  for (const file of [CACHE_FILE, CACHE_FILE + '.tmp']) {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      cleanupPending = true;
+    }
   }
+  return cleanupPending;
 }
 
 module.exports = {

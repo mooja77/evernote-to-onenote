@@ -103,62 +103,81 @@ app.on('window-all-closed', () => {
 
 // ── IPC: authentication ──────────────────────────────────────────────────
 
-// Is there a usable saved Microsoft session? Returns the account too, so the
-// UI can show "Signed in as …".
-async function signedInStatus() {
-  const account = await auth.getSignedInAccount();
-  return account
-    ? { signedIn: true, account, storageWarning: auth.getStorageWarning() }
-    : { signedIn: false };
+let accountState = { phase: 'signed-out', signedIn: false, cleanupPending: false, revision: 0 };
+let signInRequest;
+
+function setAccountState(phase, { account, cleanupPending = false } = {}) {
+  const signedIn = phase === 'signed-in';
+  accountState = {
+    phase, signedIn, account, cleanupPending,
+    storageWarning: signedIn ? auth.getStorageWarning() : undefined,
+    revision: accountState.revision + 1,
+  };
+  mainWindow?.webContents.send('auth:changed', accountState);
+  return accountState;
 }
 
-ipcMain.handle('auth:status', async () => {
+ipcMain.handle('auth:status', async (event) => {
+  assertTrustedRenderer(event);
+  const previous = accountState;
+  if (previous.phase === 'signing-in' || previous.phase === 'signing-out' || previous.cleanupPending) {
+    return previous;
+  }
+  let account;
   try {
     await auth.getAuthenticatedToken({ noInteractive: true });
-    return await signedInStatus();
-  } catch {
-    return { signedIn: false };
-  }
+    account = await auth.getSignedInAccount();
+  } catch { /* No usable saved session. */ }
+  if (previous !== accountState) return accountState;
+  return setAccountState(account ? 'signed-in' : 'signed-out', { account });
 });
 
-// Keep one Microsoft sign-in in flight. If a browser tab was closed, reopen
-// the same outstanding request so an older attempt cannot overtake the new one.
-let signInRequest;
+// A second click reopens the existing Microsoft page.
 ipcMain.handle('auth:signIn', async (event) => {
   assertTrustedRenderer(event);
-  try {
-    const active = signInRequest;
-    if (active) {
-      if (active.url) await shell.openExternal(active.url);
-      return await active.result;
-    }
-    const request = {};
-    signInRequest = request;
-    request.result = auth.getAuthenticatedToken({
-      openBrowser: async (url) => {
-        if (signInRequest !== request) return;
-        request.url = url;
-        await shell.openExternal(url);
-      },
-    }).then(async () => {
-      if (signInRequest !== request) return { signedIn: false };
-      const status = await signedInStatus();
-      return signInRequest === request ? status : { signedIn: false };
-    })
-      .finally(() => {
-        if (signInRequest === request) signInRequest = null;
-      });
-    return await request.result;
-  } catch (err) {
-    return { signedIn: false, error: err.message };
+  if (accountState.signedIn || accountState.phase === 'signing-out' || accountState.cleanupPending) {
+    return accountState;
   }
+  const active = signInRequest;
+  if (active) {
+    if (active.url) await shell.openExternal(active.url);
+    return active.result;
+  }
+
+  const request = {};
+  signInRequest = request;
+  setAccountState('signing-in');
+  request.result = (async () => {
+    try {
+      await auth.getAuthenticatedToken({
+        openBrowser: async (url) => {
+          if (signInRequest !== request) return;
+          request.url = url;
+          await shell.openExternal(url);
+        },
+      });
+      if (signInRequest !== request) return { signedIn: false, superseded: true };
+      const account = await auth.getSignedInAccount();
+      if (signInRequest !== request) return { signedIn: false, superseded: true };
+      return setAccountState(account ? 'signed-in' : 'signed-out', { account });
+    } catch (err) {
+      if (signInRequest !== request) return { signedIn: false, superseded: true };
+      return { ...setAccountState('signed-out'), error: err.message };
+    } finally {
+      if (signInRequest === request) signInRequest = null;
+    }
+  })();
+  return request.result;
 });
 
-ipcMain.handle('auth:signOut', async () => {
+ipcMain.handle('auth:signOut', async (event) => {
+  assertTrustedRenderer(event);
+  if (accountState.phase === 'signing-out') return accountState;
   signInRequest = null;
   sectionLinks.clear();
-  auth.clearSavedSession();
-  return { signedIn: false };
+  setAccountState('signing-out');
+  const cleanupPending = await auth.clearSavedSession();
+  return setAccountState('signed-out', { cleanupPending });
 });
 
 // Only open a section link received from Graph, never a renderer-supplied URL.

@@ -20,6 +20,7 @@ function startWizard(overrides = {}) {
     signIn: async () => ({ signedIn: true, account: { name: 'Test account' } }),
     pickEnex: async () => ({ path: 'example.enex', name: 'example.enex', sizeBytes: 255 }),
     listNotebooks: async () => [],
+    onAccountChanged() {},
     onImportProgress: (listen) => { progress = listen; },
     ...overrides,
   };
@@ -98,7 +99,7 @@ test('the wizard asks the user to retry when Sign out cannot remove the saved si
   const { elements, click } = startWizard({
     authStatus: async () => ({ signedIn: true, account: { name: 'Test account' } }),
     signOut: async () => {
-      if (++attempts === 1) throw new Error('test removal failure');
+      if (++attempts === 1) return { signedIn: false, cleanupPending: true };
       return { signedIn: false };
     },
   });
@@ -108,8 +109,11 @@ test('the wizard asks the user to retry when Sign out cannot remove the saved si
   const error = elements.get('signout-error');
   assert.ok(error);
   assert.equal(error.hidden, false);
-  assert.match(error.textContent, /choose sign out to try again/i);
-  await click('btn-signout');
+  assert.match(error.textContent, /signed out.*file.*try again/i);
+  assert.equal(elements.get('account-bar').hidden, true);
+  assert.equal(elements.get('btn-signin').disabled, true);
+  assert.equal(elements.get('btn-signout-retry').hidden, false);
+  await click('btn-signout-retry');
   assert.equal(error.hidden, true);
   assert.equal(elements.get('step-signin').hidden, false);
 });
@@ -198,4 +202,20 @@ test('choosing a matching note copies only that note in the current export and s
     { enexPath: 'example.enex', sectionId: 'sec', copyKey: 'specific-export-section-note' },
     { enexPath: 'example.enex', sectionId: 'sec' },
   ]);
+});
+
+test('Stop waiting still shows the account if sign-in completes', async () => {
+  let finish;
+  const { elements, click } = startWizard({
+    signIn: () => new Promise((resolve) => { finish = resolve; }),
+  });
+  await click('btn-pick');
+  await click('btn-file-next');
+  const pending = click('btn-signin');
+  await click('btn-signin-cancel');
+  finish({ signedIn: true, account: { name: 'Offline account' } });
+  await pending;
+  assert.equal(elements.get('account-bar').hidden, false);
+  assert.equal(elements.get('btn-signout').hidden, false);
+  assert.match(elements.get('account-who').textContent, /signed in as Offline account/i);
 });
