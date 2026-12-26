@@ -92,14 +92,14 @@ async function runImport({
   const notes = await parseEnexFile(enexPath, {
     onSource: (xml) => { exportHash = createHash('sha256').update(xml).digest('hex'); },
   });
-  const total = notes.length;
   const progress = loadProgress({ strict: true });
   const pending = progress.pendingDesktopPages ??= {};
   const section = `desktop-v3:${JSON.stringify(sectionId)}`;
   const oldSection = `desktop-v2:${JSON.stringify(sectionId)}`;
   const exportPrefix = `${section}:${exportHash}:`;
   const keys = noteKeys(exportPrefix, notes);
-  if (copyKey && !keys.includes(copyKey)) {
+  const selected = copyKey === undefined ? null : keys.indexOf(copyKey);
+  if (selected === -1) {
     throw new Error('The export changed since you checked this note. Start the import again to review this file.');
   }
   const completedElsewhere = otherFingerprints([
@@ -112,6 +112,9 @@ async function runImport({
     oldNotes.has(`${note.title || 'Untitled'}::${note.created || ''}`) ? [keys[i]] : []));
   const oneNote = client || new OneNoteClient({ getToken, protectPageWrites: true });
 
+  // Keep the original export keys, but send only the approved note to the engine.
+  const selectedNotes = selected === null ? notes : [notes[selected]];
+  const total = selectedNotes.length;
   emit({ phase: 'start', total });
 
   const errors = [];
@@ -131,13 +134,13 @@ async function runImport({
   }
 
   const counts = await importNotes({
-    notes,
+    notes: selectedNotes,
     filename,
     client: oneNote,
     notebook: { id: null },
     targetSection: { id: sectionId },
     progress,
-    noteKeyFn: (_filename, _note, index) => keys[index],
+    noteKeyFn: (_filename, _note, index) => keys[selected ?? index],
     resume: true,
     concurrency: 1,
     shouldCancel: typeof shouldCancel === 'function' ? shouldCancel : () => false,
@@ -176,7 +179,8 @@ async function runImport({
     markImported: (ledger, _filename, key, pageId) => markImported(ledger, section, key, pageId),
     saveProgress: (_ledger, key) => clearPending(key, uncertain),
     onEvent: (e) => {
-      const current = (e.index != null ? e.index : 0) + 1;
+      const index = selected ?? e.index ?? 0;
+      const current = (e.index ?? 0) + 1;
       if (e.type === 'noteStart') {
         emit({ phase: 'note', current, total, title: e.title, status: 'importing' });
       } else if (e.type === 'noteImported') {
@@ -187,8 +191,8 @@ async function runImport({
         const failedVerification = e.reason === 'verify-inconclusive';
         if (failedVerification) unverified++;
         const message = failedVerification ? 'Recorded page could not be checked.' : e.message;
-        const error = { title: e.title, index: current, message };
-        if (copyChoices.has(keys[e.index])) error.copyKey = keys[e.index];
+        const error = { title: e.title, index: index + 1, message };
+        if (copyChoices.has(keys[index])) error.copyKey = keys[index];
         errors.push(error);
         emit({ phase: 'note', current, total, title: e.title, status: 'failed', error: message });
       }

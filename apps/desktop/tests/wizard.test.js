@@ -41,7 +41,8 @@ function element(hidden = false, disabled = false) {
     disabled,
     children: [],
     attributes: {},
-    textContent: '',
+    set textContent(value) { this.text = value; this.children.length = 0; },
+    get textContent() { return this.text || ''; },
     innerHTML: '',
     style: {},
     classList: { toggle() {}, add() {}, remove() {} },
@@ -124,10 +125,16 @@ test('choosing a matching note copies only that note in the current export and s
     listNotebooks: async () => [{ id: 'nb', name: 'Notebook', sections: [{ id: 'sec', name: 'Section' }] }],
     startImport: async (args) => {
       calls.push({ ...args });
-      return { ok: true, summary: { total: 1, imported: 0, skipped: 0, failed: 1, errors: [{
-        index: 1, title: 'Matching note', message: 'This note matches a page from another export.',
-        copyKey: 'specific-export-section-note',
-      }] } };
+      if (args.copyKey) {
+        return { ok: true, summary: { total: 1, imported: 1, skipped: 0, failed: 0, errors: [] } };
+      }
+      return { ok: true, summary: { total: 3, imported: 0, skipped: 0, failed: 3, errors: [
+        { index: 1, title: 'Matching note', message: 'This note matches a page from another export.',
+          copyKey: 'specific-export-section-note' },
+        { index: 2, title: 'Storage problem', message: '507' },
+        { index: 3, title: 'Another match', message: 'This note matches a page from another export.',
+          copyKey: 'another-export-section-note' },
+      ] } };
     },
   });
   await click('btn-pick');
@@ -139,8 +146,17 @@ test('choosing a matching note copies only that note in the current export and s
   const choice = elements.get('done-error-list').children[0].children[1];
   assert.equal(choice.textContent, 'Copy this note');
   await choice.click();
+  const remaining = elements.get('done-error-list').children.map((item) => item.textContent);
+  assert.equal(remaining.length, 2);
+  assert.match(remaining[0], /Storage problem/);
+  assert.match(remaining[1], /Another match/);
+  assert.match(elements.get('done-line').textContent, /2 need attention/);
+  assert.equal(elements.get('btn-retry').hidden, false);
+  assert.equal(elements.get('btn-retry').textContent, 'Retry unfinished notes');
+  await click('btn-retry');
   assert.deepEqual(calls, [
     { enexPath: 'example.enex', sectionId: 'sec' },
     { enexPath: 'example.enex', sectionId: 'sec', copyKey: 'specific-export-section-note' },
+    { enexPath: 'example.enex', sectionId: 'sec' },
   ]);
 });

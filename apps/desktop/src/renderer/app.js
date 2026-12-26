@@ -436,6 +436,7 @@ function filterHelp(query) {
 // ── Step 4: importing ──────────────────────────────────────────────────
 
 let counts;
+let importSummary;
 const number = new Intl.NumberFormat();
 
 api.onImportProgress((evt) => {
@@ -489,15 +490,40 @@ async function startImport(copyKey) {
   $('btn-cancel').disabled = false;
   $('btn-cancel').textContent = 'Stop';
 
+  const copyingOne = typeof copyKey === 'string';
   let result;
   try {
     const args = { enexPath: state.enexPath, sectionId: state.sectionId };
-    if (typeof copyKey === 'string') args.copyKey = copyKey;
+    if (copyingOne) args.copyKey = copyKey;
     result = await api.startImport(args);
   } catch (err) {
     result = { ok: false, error: err.message };
   }
-  showDone(result);
+  if (!copyingOne) {
+    importSummary = result?.ok ? result.summary : null;
+    showDone(result);
+    return;
+  }
+
+  if (!result?.ok) {
+    showDone({ ok: true, summary: importSummary });
+    showError('done-errors', friendlyError(result?.error, 'import'));
+    return;
+  }
+
+  const single = result.summary;
+  if (!single.cancelled) {
+    const errors = importSummary.errors.flatMap((error) =>
+      error.copyKey === copyKey ? single.errors : [error]);
+    importSummary = {
+      ...importSummary,
+      imported: importSummary.imported + single.imported,
+      skipped: importSummary.skipped + single.skipped,
+      failed: errors.length,
+      errors,
+    };
+  }
+  showDone({ ok: true, summary: importSummary });
 }
 
 function showDone(result) {

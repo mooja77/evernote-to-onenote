@@ -156,15 +156,39 @@ test('a different export holds matching notes for review and copies only the not
     .replace('20260115T160000Z', '20261101T120000Z');
   assert.notEqual(altered, original);
   fs.writeFileSync(changed, altered);
-  const args = { sectionId: 'target', client: fakeClient(), verifyRecordedPage: async () => 'exists' };
+  const attempted = [];
+  let rejectUnrelated = false;
+  const client = {
+    createPage: async (_section, title) => {
+      attempted.push(title);
+      if (rejectUnrelated && title === 'Project Ideas') {
+        throw Object.assign(new Error('OneDrive storage full'), { httpStatus: 507 });
+      }
+      return { id: title };
+    },
+  };
+  client.createPageWithAttachments = client.createPage;
+  const args = { sectionId: 'target', client, verifyRecordedPage: async () => 'exists' };
   await runImport({ ...args, enexPath: SAMPLE_ENEX });
+  rejectUnrelated = true;
   const result = await runImport({ ...args, enexPath: changed });
-  assert.deepEqual([result.imported, result.skipped, result.failed], [1, 0, 2]);
-  assert.ok(result.errors.every(({ copyKey }) => typeof copyKey === 'string'));
-  const [first, second] = result.errors;
+  assert.deepEqual([result.imported, result.skipped, result.failed], [0, 0, 3]);
+  const [unrelated, first, second] = result.errors;
+  assert.equal(unrelated.title, 'Project Ideas');
+  assert.equal(unrelated.copyKey, undefined);
+  assert.ok(first.copyKey && second.copyKey);
+
+  rejectUnrelated = false;
+  attempted.length = 0;
   const approved = await runImport({ ...args, enexPath: changed, copyKey: first.copyKey });
-  assert.deepEqual([approved.imported, approved.skipped, approved.failed], [1, 1, 1]);
-  assert.equal(approved.errors[0].copyKey, second.copyKey);
+  assert.deepEqual(attempted, [first.title]);
+  assert.deepEqual([approved.total, approved.imported, approved.skipped, approved.failed], [1, 1, 0, 0]);
+
+  attempted.length = 0;
+  const finishedRetry = await runImport({ ...args, enexPath: changed });
+  assert.deepEqual(attempted, [unrelated.title]);
+  assert.deepEqual([finishedRetry.imported, finishedRetry.skipped, finishedRetry.failed], [1, 1, 1]);
+  assert.equal(finishedRetry.errors[0].copyKey, second.copyKey);
 
   const changedAgain = path.join(temp, 'changed-again.enex');
   fs.writeFileSync(changedAgain, altered.replace('</en-export>', '\n</en-export>'));

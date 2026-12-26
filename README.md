@@ -33,7 +33,8 @@ In Evernote to OneNote:
 Progress is saved after every successful note. If the import is interrupted, choose
 the same export and section again. Renaming the file is fine. If a note matches
 another export or older import history, check the page in OneNote before choosing
-whether to copy the note. Practice first with the
+whether to copy the note. **Copy this note** copies the selected note on its own.
+**Retry unfinished notes** checks the whole export again. Practice first with the
 [synthetic safe example](examples/safe-example.enex).
 
 - [Searchable help and recovery guide](docs/HELP.md)
