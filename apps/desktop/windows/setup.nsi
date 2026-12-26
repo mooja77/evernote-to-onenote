@@ -57,9 +57,16 @@ UninstPage instfiles
 
 !macro Ownership Prefix
 Function ${Prefix}CheckOwnership
-  GetFullPathName $INSTDIR "$INSTDIR"
+  System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i.r1'
+  ${If} $1 = 0
+  ${OrIf} $1 >= ${NSIS_MAX_STRLEN}
+    !insertmacro Stop "Choose a shorter folder path for Evernote to OneNote."
+  ${EndIf}
+  StrCpy $INSTDIR $0
   ${GetRoot} "$INSTDIR" $2
-  ${If} $INSTDIR == $2
+  ${If} $2 == ""
+  ${OrIf} $INSTDIR == $2
+  ${OrIf} $INSTDIR == "$2\"
     !insertmacro Stop "Choose a folder for Evernote to OneNote."
   ${EndIf}
   StrCpy $0 "$INSTDIR"
@@ -71,7 +78,7 @@ Function ${Prefix}CheckOwnership
   ClearErrors
   FileOpen $0 "$INSTDIR\${MARKER}" r
   ${IfNot} ${Errors}
-    FileRead $0 $Owned
+    FileReadUTF16LE $0 $Owned
     FileClose $0
   ${EndIf}
 FunctionEnd
@@ -94,7 +101,7 @@ Function .onInit
     StrCpy $Mode "installed"
   ${EndIf}
   Call CheckOwnership
-  GetFullPathName $0 "$LOCALAPPDATA\Programs\EvernoteToOneNote-Windows"
+  StrCpy $0 "$LOCALAPPDATA\Programs\EvernoteToOneNote-Windows"
   ${If} $Mode == "portable"
   ${AndIf} $INSTDIR == $0
     !insertmacro Stop "Choose a separate folder for a portable copy of Evernote to OneNote."
@@ -127,7 +134,7 @@ Section
   SetOutPath "$INSTDIR"
   ClearErrors
   FileOpen $0 "$INSTDIR\${MARKER}" w
-  FileWrite $0 "Evernote to OneNote:$Mode:$INSTDIR"
+  FileWriteUTF16LE $0 "Evernote to OneNote:$Mode:$INSTDIR"
   FileClose $0
   WriteUninstaller "$INSTDIR\${UNINSTALLER}"
   ${If} ${Errors}
