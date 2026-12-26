@@ -186,7 +186,19 @@ $('btn-signin-cancel').addEventListener('click', () => {
 $('btn-signin-back').addEventListener('click', () => goStep(1));
 
 $('btn-signout').addEventListener('click', async () => {
-  try { await api.signOut(); } catch { return; }
+  const button = $('btn-signout');
+  button.disabled = true;
+  showError('signout-error', '');
+  try {
+    await api.signOut();
+  } catch {
+    showError('signout-error', 'Could not remove your saved sign-in. Choose Sign out to try again.');
+    return;
+  } finally {
+    button.disabled = false;
+  }
+  signInAttempt++;
+  resetSignInUi();
   setAccount(null);
   notebookLoad++;
   state.sectionId = null;

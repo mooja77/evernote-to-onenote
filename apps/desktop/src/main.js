@@ -40,8 +40,8 @@ function assertTrustedRenderer(event) {
 // A bearer-token provider for the OneNote client + import runner. Silent only
 // (the user has already signed in by the time this is used); MSAL refreshes
 // an expired token from the cached refresh token automatically.
-function getToken() {
-  return auth.getAuthenticatedToken({ noInteractive: true });
+function oneNoteTokenProvider() {
+  return auth.createDesktopTokenProvider({ noInteractive: true });
 }
 
 function createWindow() {
@@ -109,7 +109,9 @@ app.on('window-all-closed', () => {
 // UI can show "Signed in as …".
 async function signedInStatus() {
   const account = await auth.getSignedInAccount();
-  return { signedIn: true, account, storageWarning: auth.getStorageWarning() };
+  return account
+    ? { signedIn: true, account, storageWarning: auth.getStorageWarning() }
+    : { signedIn: false };
 }
 
 ipcMain.handle('auth:status', async () => {
@@ -124,34 +126,40 @@ ipcMain.handle('auth:status', async () => {
 // Keep one Microsoft sign-in in flight. If a browser tab was closed, reopen
 // the same outstanding request so an older attempt cannot overtake the new one.
 let signInRequest;
-let signInUrl;
 ipcMain.handle('auth:signIn', async (event) => {
   assertTrustedRenderer(event);
   try {
     const active = signInRequest;
     if (active) {
-      if (signInUrl) await shell.openExternal(signInUrl);
-      return await active;
+      if (active.url) await shell.openExternal(active.url);
+      return await active.result;
     }
-    signInRequest = auth.getAuthenticatedToken({
+    const request = {};
+    signInRequest = request;
+    request.result = auth.getAuthenticatedToken({
       openBrowser: async (url) => {
-        signInUrl = url;
+        if (signInRequest !== request) return;
+        request.url = url;
         await shell.openExternal(url);
       },
-    }).then(signedInStatus)
+    }).then(async () => {
+      if (signInRequest !== request) return { signedIn: false };
+      const status = await signedInStatus();
+      return signInRequest === request ? status : { signedIn: false };
+    })
       .finally(() => {
-        signInRequest = null;
-        signInUrl = null;
+        if (signInRequest === request) signInRequest = null;
       });
-    return await signInRequest;
+    return await request.result;
   } catch (err) {
     return { signedIn: false, error: err.message };
   }
 });
 
 ipcMain.handle('auth:signOut', async () => {
+  signInRequest = null;
   sectionLinks.clear();
-  try { auth.clearSavedSession(); } catch { /* leave the saved file in place */ }
+  auth.clearSavedSession();
   return { signedIn: false };
 });
 
@@ -213,7 +221,7 @@ ipcMain.handle('files:pickEnex', async () => {
 // ── IPC: OneNote notebooks/sections ──────────────────────────────────────
 
 ipcMain.handle('onenote:notebooks', async () => {
-  const client = new OneNoteClient({ getToken });
+  const client = new OneNoteClient({ getToken: oneNoteTokenProvider() });
   const notebooks = await client.listNotebooks();
   // Fetch each notebook's sections in parallel (bounded concurrency). Done
   // sequentially this is one API call per notebook and can take a minute on
@@ -246,7 +254,7 @@ ipcMain.handle('onenote:createSection', async (event, args = {}) => {
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 50) {
     throw new Error('Section name must be between 1 and 50 characters.');
   }
-  const client = new OneNoteClient({ getToken });
+  const client = new OneNoteClient({ getToken: oneNoteTokenProvider() });
   const cleanName = name.trim();
   const sec = await client.createSection(notebookId, cleanName);
   return { id: sec.id, name: sec.displayName || cleanName };
@@ -271,7 +279,7 @@ ipcMain.handle('import:start', async (event, args = {}) => {
       enexPath,
       sectionId,
       copyKey: typeof args.copyKey === 'string' ? args.copyKey : undefined,
-      getToken,
+      getToken: oneNoteTokenProvider(),
       shouldCancel: () => importCancelRequested,
       onProgress: (evt) => {
         if (mainWindow) mainWindow.webContents.send('import:progress', evt);

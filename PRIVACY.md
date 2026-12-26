@@ -9,7 +9,7 @@ The Windows app opens Microsoft sign-in in your browser. It uses your Microsoft 
 ## Files on your computer
 
 - Your original export stays where you saved it.
-- The Windows app uses Windows protection to save your Microsoft sign-in in your user profile. When the app opens a saved sign-in from an older version, it protects the file. If Windows can’t protect it, the app leaves the older file as it was and tells you. You can keep working while you’re signed in. Your import history stays in the user profile so the app can pick up an unfinished import and recognise notes it has already copied.
+- The Windows app uses Windows protection to save your Microsoft sign-in in your user profile. When the app opens a saved sign-in from an older version, it protects the file. If the app can’t protect it, it leaves the older file as it was and tells you. You can keep working while you’re signed in. Choose **Sign out** to remove the app’s saved sign-in. If the app can’t remove it, it asks you to try again. Your import history stays in the user profile so the app can pick up an unfinished import and recognise notes it has already copied.
 - The command-line tool can save conversion previews, logs, import progress and Microsoft sign-in files on your computer. An HTML preview runs locally.
 
 There’s no publisher account service, publisher analytics or hosted note processing. Microsoft’s sign-in software sends Microsoft information about how sign-in requests run. Help and example links open in your browser.

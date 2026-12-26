@@ -52,7 +52,11 @@ async function fakeMain(overrides = {}) {
       shell: { openExternal: async (target) => { opened.push(target); } },
     },
     fs: { mkdirSync() {}, existsSync: () => true, unlinkSync: fs.unlinkSync },
-    './auth-desktop': { getStorageWarning: () => undefined, ...overrides.auth },
+    './auth-desktop': {
+      getStorageWarning: () => undefined,
+      createDesktopTokenProvider: () => async () => 'offline-fixture',
+      ...overrides.auth,
+    },
     './import-runner': { runImport: overrides.runImport },
     'evernote-onenote-engine': {
       OneNoteClient: function (options) { return overrides.createOneNote?.(options) ?? overrides.oneNote; },
@@ -140,6 +144,12 @@ test('a section opens its official link and other links fall back to the noteboo
   await call('app:openOneNote', 'bad');
   assert.deepEqual(opened, ['https://work.sharepoint.com/notes', 'https://www.onenote.com/notebooks']);
 });
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
 
 function savedAccount(name) {
   return JSON.stringify({ Account: { fixture: { username: name, name } } });
@@ -271,3 +281,63 @@ for (const [label, options] of [
     assert.equal((await call('onenote:notebooks')).length, 1);
   });
 }
+
+test('signing out keeps an in-flight sign-in from leaving a saved session', async (t) => {
+  const started = deferred();
+  const finish = deferred();
+  const { call, cache } = await offlineAuth(t, {
+    signIn: () => { started.resolve(); return finish.promise; },
+  });
+  const pending = call('auth:signIn');
+  await started.promise;
+  await call('auth:signOut');
+  finish.resolve('First fixture');
+  assert.equal((await pending).signedIn, false);
+  assert.equal(fs.existsSync(cache), false);
+  assert.equal((await call('auth:status')).signedIn, false);
+});
+
+test('signing out during a notebook refresh keeps the session signed out', async (t) => {
+  const started = deferred();
+  const finish = deferred();
+  const { call, cache } = await offlineAuth(t, {
+    refresh: () => { started.resolve(); return finish.promise; },
+  });
+  fs.writeFileSync(cache, savedAccount('Older fixture'));
+  const pending = call('onenote:notebooks');
+  const checked = assert.rejects(pending, /signed in/i);
+  await started.promise;
+  await call('auth:signOut');
+  finish.resolve('Older fixture');
+  await checked;
+  assert.equal(fs.existsSync(cache), false);
+});
+
+test('signing in again immediately saves only the new session', async (t) => {
+  const started = [deferred(), deferred()];
+  const finish = [deferred(), deferred()];
+  let attempts = 0;
+  const { call, opened, savedName } = await offlineAuth(t, {
+    signIn: () => {
+      const attempt = attempts++;
+      started[attempt].resolve();
+      return finish[attempt].promise;
+    },
+  });
+  const older = call('auth:signIn');
+  await started[0].promise;
+  await call('auth:signOut');
+  const current = call('auth:signIn');
+  await new Promise(setImmediate);
+  finish[1].resolve('New fixture');
+  if (attempts === 2) {
+    assert.equal((await current).signedIn, true);
+    assert.equal(savedName(), 'New fixture');
+  }
+  finish[0].resolve('Old fixture');
+  const results = await Promise.all([older, current]);
+  assert.equal(results[1].account.name, 'New fixture');
+  assert.equal(results[0].signedIn, false);
+  assert.equal(opened.length, 2);
+  assert.equal(savedName(), 'New fixture');
+});

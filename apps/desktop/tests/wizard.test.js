@@ -93,6 +93,27 @@ test('the wizard explains when an older saved sign-in could not be protected', a
   assert.equal(notice.hidden, true);
 });
 
+test('the wizard asks the user to retry when Sign out cannot remove the saved sign-in', async () => {
+  let attempts = 0;
+  const { elements, click } = startWizard({
+    authStatus: async () => ({ signedIn: true, account: { name: 'Test account' } }),
+    signOut: async () => {
+      if (++attempts === 1) throw new Error('test removal failure');
+      return { signedIn: false };
+    },
+  });
+  await click('btn-pick');
+  await click('btn-file-next');
+  await click('btn-signout');
+  const error = elements.get('signout-error');
+  assert.ok(error);
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /choose sign out to try again/i);
+  await click('btn-signout');
+  assert.equal(error.hidden, true);
+  assert.equal(elements.get('step-signin').hidden, false);
+});
+
 test('progress counts completed notes and a stopped import can continue in the same section', async () => {
   const calls = [];
   let reads = 0;

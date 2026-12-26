@@ -9,7 +9,7 @@ const { safeStorage } = require('electron');
 // under app.getPath('userData'). Falls back to the package dir otherwise.
 const CACHE_FILE = process.env.E2O_MSAL_CACHE || path.resolve(__dirname, '..', 'msal-cache.json');
 const TOKEN_FILE = path.resolve(__dirname, '..', '.access-token');
-const cacheState = {};
+let session = {};
 
 const SCOPES = ['Notes.Create', 'Notes.ReadWrite', 'Notes.Read', 'User.Read'];
 
@@ -43,10 +43,10 @@ const ERROR_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 
 // If no MSAL_CLIENT_ID env var is set, detect the client ID from the cache file.
 // This handles users who authenticated with a different client ID in a prior session.
-function detectClientId() {
+function detectClientId(active) {
   if (process.env.MSAL_CLIENT_ID) return process.env.MSAL_CLIENT_ID;
   try {
-    const saved = readCache();
+    const saved = readCache(active);
     if (!saved) return DEFAULT_CLIENT_ID;
     const cache = JSON.parse(saved.serialized);
     const clients = new Set([
@@ -58,8 +58,9 @@ function detectClientId() {
   return DEFAULT_CLIENT_ID;
 }
 
-function readCache() {
-  if (cacheState.unsaved !== undefined) return { serialized: cacheState.unsaved };
+function readCache(active) {
+  if (active.unsaved !== undefined) return { serialized: active.unsaved };
+  if (active.skipDisk) return null;
   if (!fs.existsSync(CACHE_FILE)) return null;
   const raw = fs.readFileSync(CACHE_FILE, 'utf8');
   const envelope = JSON.parse(raw);
@@ -70,7 +71,7 @@ function readCache() {
   return { serialized: raw, legacy: true };
 }
 
-function saveCache(serialized, legacy = false) {
+function saveCache(active, serialized, legacy = false) {
   const tmp = CACHE_FILE + '.tmp';
   try {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure credential storage is unavailable.');
@@ -80,94 +81,114 @@ function saveCache(serialized, legacy = false) {
     });
     fs.writeFileSync(tmp, envelope, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, CACHE_FILE);
-    cacheState.unsaved = undefined;
-    cacheState.storageWarning = undefined;
+    active.unsaved = undefined;
+    active.storageWarning = undefined;
+    active.skipDisk = false;
   } catch {
-    cacheState.unsaved = serialized;
-    if (legacy || cacheState.storageWarning === 'older-sign-in') {
-      cacheState.storageWarning = 'older-sign-in';
+    active.unsaved = serialized;
+    if (legacy || active.storageWarning === 'older-sign-in') {
+      active.storageWarning = 'older-sign-in';
     } else {
-      cacheState.storageWarning = 'sign-in-not-saved';
+      active.storageWarning = 'sign-in-not-saved';
     }
     console.warn('[auth] Could not save the sign-in securely.');
     try { fs.rmSync(tmp, { force: true }); } catch { /* keep the original file */ }
   }
 }
 
-function buildMsalApp() {
+function requireCurrentSession(active) {
+  if (active !== session) throw new Error('Not signed in. Sign in with Microsoft to continue.');
+}
+
+function buildMsalApp(active) {
+  requireCurrentSession(active);
   const config = {
     auth: {
-      clientId: detectClientId(),
+      clientId: detectClientId(active),
       authority: AUTHORITY,
     },
     cache: {
-      cachePlugin: buildCachePlugin(),
+      cachePlugin: buildCachePlugin(active),
     },
   };
   return new PublicClientApplication(config);
 }
 
-function buildCachePlugin() {
+function buildCachePlugin(active) {
   return {
     beforeCacheAccess: async (cacheContext) => {
+      requireCurrentSession(active);
       try {
-        const saved = readCache();
+        const saved = readCache(active);
         if (!saved) return;
         cacheContext.tokenCache.deserialize(saved.serialized);
-        if (saved.legacy) saveCache(saved.serialized, true);
+        if (saved.legacy) saveCache(active, saved.serialized, true);
       } catch {
         // Corrupted or unreadable cache — MSAL will start fresh and re-authenticate
       }
     },
     afterCacheAccess: async (cacheContext) => {
-      if (cacheContext.cacheHasChanged) {
-        saveCache(cacheContext.tokenCache.serialize());
+      if (active === session && cacheContext.cacheHasChanged) {
+        saveCache(active, cacheContext.tokenCache.serialize());
       }
     },
   };
 }
 
-// Returns a bearer token. With a valid saved session this is silent (delegated
-// to the engine's createTokenProvider). Otherwise, unless `noInteractive` is
-// set, it runs the interactive browser sign-in via the desktop's PKCE flow.
-async function getAuthenticatedToken({ noInteractive = false, openBrowser } = {}) {
+// Bind every token request from a notebook load or import to the same session.
+function createDesktopTokenProvider(options) {
+  const active = session;
+  return () => getAuthenticatedToken(options, active);
+}
+
+// MSAL resumes a valid session silently. Otherwise the desktop can open the browser.
+async function getAuthenticatedToken({ noInteractive = false, openBrowser } = {}, active = session) {
+  requireCurrentSession(active);
   const { createTokenProvider } = require('evernote-onenote-engine');
   const getToken = createTokenProvider({
-    buildApp: buildMsalApp,
+    buildApp: () => buildMsalApp(active),
     scopes: SCOPES,
     acquireInteractive: async () => {
       if (noInteractive) {
         throw new Error('Not signed in. Open the app and sign in with Microsoft first.');
       }
-      return runAuthFlow(openBrowser); // browser-PKCE, needs the openBrowser callback
+      return runAuthFlow(openBrowser, active);
     },
   });
-  return getToken();
+  const token = await getToken();
+  requireCurrentSession(active);
+  return token;
 }
 
 // Interactive sign-in: authorization-code flow with PKCE. MSAL starts a
 // loopback listener, hands us the authorize URL to open in the system
 // browser, and resolves once the browser redirects back.
-async function runAuthFlow(openBrowser) {
+async function runAuthFlow(openBrowser, active = session) {
   if (typeof openBrowser !== 'function') {
     throw new Error('Interactive sign-in needs a browser opener.');
   }
-  const app = buildMsalApp();
+  const app = buildMsalApp(active);
   const result = await app.acquireTokenInteractive({
     scopes: SCOPES,
-    openBrowser: async (url) => { await openBrowser(url); },
+    openBrowser: async (url) => {
+      requireCurrentSession(active);
+      await openBrowser(url);
+    },
     successTemplate: SUCCESS_HTML,
     errorTemplate: ERROR_HTML,
   });
+  requireCurrentSession(active);
   return result.accessToken;
 }
 
 // The currently signed-in account (first cached), or null. Used by the UI
 // to show "Signed in as …". Never throws.
 async function getSignedInAccount() {
+  const active = session;
   try {
-    const app = buildMsalApp();
+    const app = buildMsalApp(active);
     const accounts = await app.getTokenCache().getAllAccounts();
+    requireCurrentSession(active);
     if (!accounts || accounts.length === 0) return null;
     const a = accounts[0];
     return { username: a.username || '', name: a.name || '' };
@@ -188,15 +209,21 @@ function getTokenFromFile() {
 }
 
 function getStorageWarning() {
-  return cacheState.storageWarning;
+  return session.storageWarning;
 }
 
 function clearSavedSession() {
-  cacheState.unsaved = undefined;
-  cacheState.storageWarning = undefined;
-  fs.rmSync(CACHE_FILE, { force: true });
+  // Detach all outstanding operations before touching the files.
+  session = { skipDisk: true };
+  try {
+    fs.rmSync(CACHE_FILE, { force: true });
+    session.skipDisk = false;
+  } finally {
+    fs.rmSync(CACHE_FILE + '.tmp', { force: true });
+  }
 }
 
 module.exports = {
-  getAuthenticatedToken, runAuthFlow, getSignedInAccount, getStorageWarning, clearSavedSession, getTokenFromFile, TOKEN_FILE,
+  createDesktopTokenProvider, getAuthenticatedToken, runAuthFlow, getSignedInAccount,
+  getStorageWarning, clearSavedSession, getTokenFromFile, TOKEN_FILE,
 };
