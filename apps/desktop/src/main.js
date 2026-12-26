@@ -120,7 +120,7 @@ function setAccountState(phase, { account, cleanupPending = false } = {}) {
 ipcMain.handle('auth:status', async (event) => {
   assertTrustedRenderer(event);
   const previous = accountState;
-  if (previous.phase === 'signing-in' || previous.phase === 'signing-out' || previous.cleanupPending) {
+  if (importing || previous.phase === 'signing-in' || previous.phase === 'signing-out' || previous.cleanupPending) {
     return previous;
   }
   let account;
@@ -172,6 +172,7 @@ ipcMain.handle('auth:signIn', async (event) => {
 
 ipcMain.handle('auth:signOut', async (event) => {
   assertTrustedRenderer(event);
+  if (importing) return { ...accountState, error: 'Finish or stop the import before signing out.' };
   if (accountState.phase === 'signing-out') return accountState;
   signInRequest = null;
   sectionLinks.clear();
@@ -283,6 +284,10 @@ ipcMain.handle('import:start', async (event, args = {}) => {
   assertTrustedRenderer(event);
   const { enexPath, sectionId } = args;
   if (importing) return { ok: false, error: 'An import is already running.' };
+  if (accountState.phase === 'signing-out') {
+    return { ok: false, error: 'Wait for sign-out to finish before starting an import.' };
+  }
+  if (!accountState.signedIn) return { ok: false, error: 'Sign in to Microsoft before starting an import.' };
   if (typeof enexPath !== 'string' || path.extname(enexPath).toLowerCase() !== '.enex' || !fs.existsSync(enexPath)) {
     return { ok: false, error: 'Choose a valid Evernote .enex export file.' };
   }

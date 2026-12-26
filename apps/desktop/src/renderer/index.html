@@ -50,6 +50,8 @@
   <p class="error-box session-notice" id="signout-error" role="alert" hidden></p>
   <button class="btn-link" id="btn-signout-retry" type="button" hidden>Try removing the file again</button>
 
+  <p class="hint session-notice" id="import-signout-wait" role="status" hidden>Wait for sign-out to finish before starting an import.</p>
+
   <main>
     <!-- Step 1: Choose file -->
     <section class="card" id="step-file">
@@ -129,6 +131,7 @@
       <h2>Importing&hellip;</h2>
       <p class="hint">Keep this window open. If you stop, the app finishes the
          current note and shows where you can continue.</p>
+      <p class="hint">Finish or stop the import before signing out.</p>
       <div class="progressbar" id="progressbar" role="progressbar"
            aria-label="Notes checked" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="fill" id="progress-fill"></div></div>
       <div class="progress-line" id="progress-line">Starting&hellip;</div>

@@ -109,11 +109,16 @@ test('closing during a write waits for the import to stop and save', async () =>
   let finish;
   let shouldCancel;
   const { call, isClosed, sent, window } = await fakeMain({
+    auth: {
+      getAuthenticatedToken: async () => 'offline-fixture',
+      getSignedInAccount: async () => ({ name: 'Test account' }),
+    },
     runImport: (args) => {
       shouldCancel = args.shouldCancel;
       return new Promise((resolve) => { finish = resolve; });
     },
   });
+  await call('auth:status');
   const importing = call('import:start', { enexPath: 'notes.enex', sectionId: 'section' });
   assert.equal(shouldCancel(), false);
   window.close();
@@ -387,4 +392,45 @@ test('Microsoft callback pages send the user back to the app for the result', as
     assert.match(html, /return to the <strong>Evernote to OneNote<\/strong> app to see the result/i);
     assert.doesNotMatch(html, /signed in|sign.in didn.t complete/i);
   }
+});
+
+test('main rejects import during sign-out and sign-out during import', async () => {
+  const remove = deferred();
+  const finish = deferred();
+  let started = 0;
+  let holdImport = false;
+  let removals = 0;
+  const { call } = await fakeMain({
+    auth: {
+      getAuthenticatedToken: async () => 'offline-fixture',
+      getSignedInAccount: async () => ({ name: 'Test account' }),
+      clearSavedSession: async () => { removals++; return remove.promise; },
+    },
+    runImport: () => {
+      started++;
+      return holdImport ? finish.promise : Promise.resolve({});
+    },
+  });
+  await call('auth:status');
+  const args = { enexPath: 'notes.enex', sectionId: 'section' };
+  const signOut = call('auth:signOut');
+  const status = await call('auth:status');
+  assert.equal(status.phase, 'signing-out');
+  const tooSoon = await call('import:start', args);
+  assert.equal(tooSoon.ok, false);
+  assert.match(tooSoon.error, /sign.out.*finish/i);
+  assert.equal(started, 0);
+  remove.resolve(false);
+  await signOut;
+  assert.equal((await call('import:start', args)).ok, false);
+
+  await call('auth:signIn');
+  holdImport = true;
+  const run = call('import:start', args);
+  const blocked = await call('auth:signOut');
+  assert.match(blocked.error, /import before signing out/i);
+  assert.equal(blocked.signedIn, true);
+  assert.equal(removals, 1);
+  finish.resolve({});
+  assert.equal((await run).ok, true);
 });

@@ -9,6 +9,7 @@ const STEPS = { 1: 'step-file', 2: 'step-signin', 3: 'step-section', 4: 'step-im
 const state = { enexPath: null, enexName: null, sectionId: null, sectionLabel: null };
 let accountStatus = { signedIn: false };
 let step = 1;
+let signOutPending = false;
 
 function goStep(n) {
   step = n;
@@ -70,6 +71,8 @@ function friendlyError(raw, context) {
     return 'This OneNote section is full. Check which notes are missing, then import those notes into a new section.';
   }
   if (context === 'import') {
+    if (s === 'wait for sign-out to finish before starting an import.' ||
+        s === 'sign in to microsoft before starting an import.') return raw;
     if (s.includes('enex file too large') || s.includes('not enough free memory')) {
       return 'This Evernote file is too large to open here. In Evernote, export a smaller group of notes as ENEX and choose that file.';
     }
@@ -141,6 +144,18 @@ function renderAccount() {
     message = 'You’re signed in for now. The app couldn’t save this sign-in securely. You may need to sign in again next time.';
   }
   showError('signin-storage-warning', message);
+  updateOperationControls();
+}
+
+function updateOperationControls() {
+  const signingOut = signOutPending || accountStatus.phase === 'signing-out';
+  const canImport = accountStatus.signedIn && !signingOut && step !== 4;
+  $('btn-start').disabled = !canImport || !state.sectionId;
+  $('btn-retry').disabled = !canImport;
+  $('done-error-list').inert = !canImport;
+  $('btn-signout').disabled = signingOut || step === 4;
+  $('btn-signout-retry').disabled = signingOut;
+  $('import-signout-wait').hidden = !signingOut;
 }
 
 // Spell out exactly where the notes will go before anything is written.
@@ -177,9 +192,9 @@ $('btn-signin-cancel').addEventListener('click', () => goStep(1));
 $('btn-signin-back').addEventListener('click', () => goStep(1));
 
 async function signOut() {
-  const button = $('btn-signout');
-  const retry = $('btn-signout-retry');
-  button.disabled = retry.disabled = true;
+  if (signOutPending || step === 4) return;
+  signOutPending = true;
+  updateOperationControls();
   showError('signout-error', '');
   try {
     const status = await api.signOut();
@@ -195,7 +210,8 @@ async function signOut() {
   } catch {
     showError('signout-error', 'Could not check Sign out. Choose Sign out to try again.');
   } finally {
-    button.disabled = retry.disabled = false;
+    signOutPending = false;
+    updateOperationControls();
   }
 }
 
@@ -322,7 +338,7 @@ function renderNotebooks(notebooks, selectSectionId) {
           state.sectionLabel = nb.name + ' › ' + sec.name;
           document.querySelectorAll('.section-opt').forEach((o) => o.classList.remove('selected'));
           opt.classList.add('selected');
-          $('btn-start').disabled = false;
+          updateOperationControls();
           updateDestination();
         });
         const text = document.createElement('span');
@@ -340,7 +356,7 @@ function renderNotebooks(notebooks, selectSectionId) {
           opt.classList.add('selected');
           state.sectionId = sec.id;
           state.sectionLabel = nb.name + ' › ' + sec.name;
-          $('btn-start').disabled = false;
+          updateOperationControls();
           updateDestination();
         }
       }
@@ -494,6 +510,7 @@ $('btn-cancel').addEventListener('click', async () => {
 });
 
 async function startImport(copyKey) {
+  if (signOutPending || accountStatus.phase === 'signing-out' || !accountStatus.signedIn || step === 4) return;
   goStep(4);
   counts = { imported: 0, skipped: 0, failed: 0 };
   $('progress-fill').style.width = '0%';

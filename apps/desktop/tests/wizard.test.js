@@ -137,6 +137,8 @@ test('progress counts completed notes and a stopped import can continue in the s
   const radio = notebook.children[1].children[0].children[0];
   radio.change();
   const first = click('btn-start');
+  assert.equal(elements.get('account-bar').hidden, true);
+  assert.equal(elements.get('btn-signout').disabled, true);
   progress({ phase: 'start', total: 2500 });
   progress({ phase: 'note', status: 'importing', current: 1, total: 2500, title: 'First note' });
   assert.equal(elements.get('progress-line').textContent, '0 of 2,500 notes checked');
@@ -218,4 +220,27 @@ test('Stop waiting still shows the account if sign-in completes', async () => {
   assert.equal(elements.get('account-bar').hidden, false);
   assert.equal(elements.get('btn-signout').hidden, false);
   assert.match(elements.get('account-who').textContent, /signed in as Offline account/i);
+});
+
+test('the wizard blocks Start import while Sign out is pending', async () => {
+  let finish;
+  let imports = 0;
+  const { elements, click } = startWizard({
+    authStatus: async () => ({ signedIn: true, account: { name: 'Test account' } }),
+    listNotebooks: async () => [{ id: 'nb', name: 'Notebook', sections: [{ id: 'sec', name: 'Section' }] }],
+    signOut: () => new Promise((resolve) => { finish = resolve; }),
+    startImport: async () => { imports++; return { ok: false }; },
+  });
+  await click('btn-pick');
+  await click('btn-file-next');
+  elements.get('notebooks').children[0].children[1].children[0].children[0].change();
+  assert.equal(elements.get('btn-start').disabled, false);
+  const signingOut = click('btn-signout');
+  assert.equal(elements.get('btn-start').disabled, true);
+  assert.equal(elements.get('import-signout-wait').hidden, false);
+  await click('btn-start');
+  finish({ signedIn: false });
+  await signingOut;
+  assert.equal(imports, 0);
+  assert.equal(elements.get('import-signout-wait').hidden, true);
 });
