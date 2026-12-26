@@ -3,12 +3,10 @@
 const fs = require('fs');
 const path = require('path');
 const { PublicClientApplication } = require('@azure/msal-node');
-const { safeStorage } = require('electron');
+const { app, safeStorage } = require('electron');
 
-// Desktop build: the Electron main process sets E2O_MSAL_CACHE to a path
-// under app.getPath('userData'). Falls back to the package dir otherwise.
-const CACHE_FILE = process.env.E2O_MSAL_CACHE || path.resolve(__dirname, '..', 'msal-cache.json');
-const TOKEN_FILE = path.resolve(__dirname, '..', '.access-token');
+// The desktop cache always lives in Electron's per-user profile.
+const CACHE_FILE = path.join(app.getPath('userData'), 'msal-cache.json');
 let session = {};
 
 const SCOPES = ['Notes.Create', 'Notes.ReadWrite', 'Notes.Read', 'User.Read'];
@@ -197,17 +195,6 @@ async function getSignedInAccount() {
   }
 }
 
-// Legacy fallback for ONENOTE_ACCESS_TOKEN env var
-function getTokenFromFile() {
-  if (process.env.ONENOTE_ACCESS_TOKEN) {
-    return process.env.ONENOTE_ACCESS_TOKEN;
-  }
-  if (fs.existsSync(TOKEN_FILE)) {
-    return fs.readFileSync(TOKEN_FILE, 'utf8').trim();
-  }
-  return null;
-}
-
 function getStorageWarning() {
   return session.storageWarning;
 }
@@ -225,5 +212,5 @@ function clearSavedSession() {
 
 module.exports = {
   createDesktopTokenProvider, getAuthenticatedToken, runAuthFlow, getSignedInAccount,
-  getStorageWarning, clearSavedSession, getTokenFromFile, TOKEN_FILE,
+  getStorageWarning, clearSavedSession,
 };

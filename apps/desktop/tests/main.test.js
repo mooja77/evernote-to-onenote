@@ -227,7 +227,7 @@ async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs
   const module = { exports: {} };
   vm.runInNewContext(authSource, {
     module, Buffer, console: { warn() {} }, __dirname: source,
-    process: { env: { E2O_MSAL_CACHE: cache } },
+    process: { env: {} },
     require: (id) => modules[id] ?? require(id),
   });
   const { call, opened } = await fakeMain({

@@ -13,12 +13,10 @@ if (!app.requestSingleInstanceLock()) {
   return;
 }
 
-// The engine reads these env vars at require-time to decide where to keep the
-// MSAL token cache and the resume ledger — so they MUST be set before any
-// engine module is required below. userData = %APPDATA%/Evernote to OneNote.
+// Set the ledger path before loading the engine, which reads it at startup.
 const userDataDir = app.getPath('userData');
-try { fs.mkdirSync(userDataDir, { recursive: true }); } catch { /* exists */ }
-process.env.E2O_MSAL_CACHE = path.join(userDataDir, 'msal-cache.json');
+// Keep the runtime and import state outside the immutable packaged app.
+fs.mkdirSync(userDataDir, { recursive: true });
 process.env.E2O_PROGRESS_FILE = path.join(userDataDir, 'progress.json');
 
 const auth = require('./auth-desktop');
