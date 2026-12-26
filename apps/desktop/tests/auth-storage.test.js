@@ -49,8 +49,8 @@ test('desktop sign-in writes and clears its cache only under Electron userData',
   });
 
   await mod.exports.runAuthFlow(async () => {});
-  mod.exports.clearSavedSession();
   assert.deepEqual(writes, [cache + '.tmp']);
   assert.deepEqual(moves, [[cache + '.tmp', cache]]);
+  mod.exports.clearSavedSession();
   assert.deepEqual(removals, [cache, cache + '.tmp']);
 });
