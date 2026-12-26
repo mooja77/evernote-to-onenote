@@ -1,7 +1,7 @@
 Name "Evernote to OneNote"
 InstallDir "$LOCALAPPDATA\Programs\EvernoteToOneNote-Windows"
 RequestExecutionLevel user
-SetCompressor zlib
+SetCompressor /SOLID lzma
 SetDatablockOptimize on
 SetOverwrite off
 ShowInstDetails show
@@ -32,7 +32,7 @@ UninstPage instfiles
   System::Call 'kernel32::GetFileAttributesW(w "${Directory}") i.r1'
   ${If} $1 != -1
     IntOp $1 $1 & 0x410
-    ${If} $1 != 0x10
+    ${If} $1 <> 0x10
       !insertmacro Stop "Evernote to OneNote needs a regular folder. It cannot use ${Directory}."
     ${EndIf}
   ${EndIf}
@@ -81,8 +81,8 @@ FunctionEnd
 !insertmacro Ownership "un."
 
 Function .onInit
-  ${IfNot} ${IsNativeAMD64}
-    !insertmacro Stop "This setup needs an x64 Windows PC."
+  ${IfNot} ${RunningX64}
+    !insertmacro Stop "This setup needs 64-bit Windows with support for x64 apps."
   ${EndIf}
   SetShellVarContext current
   ${GetParameters} $0

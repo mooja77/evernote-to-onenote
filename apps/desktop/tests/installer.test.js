@@ -31,6 +31,7 @@ test('setup never runs a wizard-era uninstaller or recursively clears an install
   const script = fs.readFileSync(path.resolve(__dirname, '..', build.nsis.script), 'utf8');
   assert.match(script, /EvernoteToOneNote-Windows/);
   assert.match(script, /CheckOwnership/);
+  assert.match(script, /\$1 <> 0x10/);
   assert.match(script, /!insertmacro RemovePayload/);
   assert.doesNotMatch(script, /RMDir\s+\/r|uninstallOldVersion/);
   assert.match(script, /ExecShell "open" "\$INSTDIR\\\$\{PRODUCT_FILENAME\}\.exe"/);
