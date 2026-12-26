@@ -16,6 +16,7 @@ test('desktop sign-in writes and clears its cache only under Electron userData',
   const modules = {
     fs: {
       existsSync: () => false,
+      lstatSync: () => { throw Object.assign(new Error('Fixture file does not exist'), { code: 'ENOENT' }); },
       writeFileSync: (file) => writes.push(file),
       renameSync: (...files) => moves.push(files),
       rmSync: (file) => removals.push(file),
@@ -52,5 +53,7 @@ test('desktop sign-in writes and clears its cache only under Electron userData',
   assert.deepEqual(writes, [cache + '.tmp']);
   assert.deepEqual(moves, [[cache + '.tmp', cache]]);
   mod.exports.clearSavedSession();
-  assert.deepEqual(removals, [cache, cache + '.tmp']);
+  const marker = cache + '.signout-pending';
+  assert.deepEqual(writes, [cache + '.tmp', marker]);
+  assert.deepEqual(removals, [cache, cache + '.tmp', marker]);
 });

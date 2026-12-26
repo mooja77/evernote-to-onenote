@@ -54,6 +54,7 @@ function element(hidden = false, disabled = false) {
     addEventListener(name, fn) { events[name] = fn; },
     click() { if (!this.disabled) return events.click?.(); },
     change() { return events.change?.(); },
+    contains(node) { return this.children.some((child) => child === node || child.contains(node)); },
     focus() {},
   };
 }
@@ -204,6 +205,126 @@ test('choosing a matching note copies only that note in the current export and s
     { enexPath: 'example.enex', sectionId: 'sec', copyKey: 'specific-export-section-note' },
     { enexPath: 'example.enex', sectionId: 'sec' },
   ]);
+});
+
+function pendingReply() {
+  let resolve, reject;
+  const promise = new Promise((done, refuse) => { resolve = done; reject = refuse; });
+  return { promise, resolve, reject };
+}
+
+const destinationAccount = { signedIn: true, account: { name: 'Test account' } };
+const destinationNotebooks = [{ id: 'nb', name: 'Notebook', sections: [
+  { id: 'existing', name: 'Existing section' }, { id: 'created', name: 'New section' },
+] }];
+
+async function openDestination(wizard) {
+  await wizard.click('btn-pick');
+  await wizard.click('btn-file-next');
+}
+
+async function openSectionDraft(wizard, name) {
+  await wizard.click('btn-new-section-toggle');
+  wizard.elements.get('new-section-notebook').value = 'nb';
+  const input = wizard.elements.get('new-section-name');
+  input.value = name;
+  return input;
+}
+
+test('a pending create preserves the next draft and blocks both refresh and a second create', async () => {
+  const reply = pendingReply();
+  let loads = 0, creates = 0;
+  const wizard = startWizard({
+    authStatus: async () => destinationAccount,
+    listNotebooks: async () => { loads++; return destinationNotebooks; },
+    createSection: () => { creates++; return reply.promise; },
+  });
+  await openDestination(wizard);
+  const input = await openSectionDraft(wizard, 'First section');
+  const saving = wizard.click('btn-create-section');
+  input.value = 'Next section';
+  await wizard.click('btn-section-refresh');
+  const duplicate = wizard.click('btn-create-section');
+  reply.resolve({ id: 'created' });
+  await Promise.all([saving, duplicate]);
+  assert.equal(input.value, 'Next section');
+  assert.equal(wizard.elements.get('new-section-form').hidden, false);
+  assert.equal(creates, 1);
+  assert.equal(loads, 1);
+});
+
+test('a refused create leaves a reopened section form and its newer draft alone', async () => {
+  const reply = pendingReply();
+  const wizard = startWizard({
+    authStatus: async () => destinationAccount,
+    listNotebooks: async () => destinationNotebooks,
+    createSection: () => reply.promise,
+  });
+  await openDestination(wizard);
+  await openSectionDraft(wizard, 'First section');
+  const saving = wizard.click('btn-create-section');
+  await wizard.click('btn-section-back');
+  await wizard.click('btn-file-next');
+  const input = await openSectionDraft(wizard, 'Next section');
+  reply.reject(new Error('Fixture refusal'));
+  await saving;
+  assert.equal(wizard.elements.get('new-section-msg').hidden, true);
+  assert.equal(wizard.elements.get('new-section-form').hidden, false);
+  assert.equal(input.value, 'Next section');
+});
+
+test('a refused create cannot report an error against an edited draft', async () => {
+  const reply = pendingReply();
+  const wizard = startWizard({
+    authStatus: async () => destinationAccount,
+    listNotebooks: async () => destinationNotebooks,
+    createSection: () => reply.promise,
+  });
+  await openDestination(wizard);
+  const input = await openSectionDraft(wizard, 'First section');
+  const saving = wizard.click('btn-create-section');
+  input.value = '';
+  reply.reject(new Error('Fixture refusal'));
+  await saving;
+  assert.equal(wizard.elements.get('new-section-msg').hidden, true);
+  assert.equal(wizard.elements.get('new-section-form').hidden, false);
+});
+
+test('Refresh reuses the active notebook load', async () => {
+  const reply = pendingReply();
+  let loads = 0;
+  const wizard = startWizard({
+    authStatus: async () => destinationAccount,
+    listNotebooks: () => { loads++; return reply.promise; },
+  });
+  const loading = openDestination(wizard);
+  await new Promise(setImmediate);
+  const refresh = wizard.click('btn-section-refresh');
+  reply.resolve(destinationNotebooks);
+  await Promise.all([loading, refresh]);
+  assert.equal(loads, 1);
+  assert.equal(wizard.elements.get('notebooks').hidden, false);
+});
+
+test('returning waits for the old notebook load before fetching for the new view', async () => {
+  const old = pendingReply();
+  let loads = 0;
+  const wizard = startWizard({
+    authStatus: async () => destinationAccount,
+    listNotebooks: () => ++loads === 1 ? old.promise : Promise.resolve(destinationNotebooks),
+  });
+  const loading = openDestination(wizard);
+  await new Promise(setImmediate);
+  await wizard.click('btn-section-back');
+  const returning = wizard.click('btn-file-next');
+  await new Promise(setImmediate);
+  const callsWhileOldLoadIsPending = loads;
+  old.reject(new Error('Old refusal'));
+  await Promise.all([loading, returning]);
+  assert.equal(callsWhileOldLoadIsPending, 1);
+  assert.equal(loads, 2);
+  assert.equal(wizard.elements.get('section-error').hidden, true);
+  assert.equal(wizard.elements.get('notebooks').hidden, false);
 });
 
 test('Stop waiting still shows the account if sign-in completes', async () => {

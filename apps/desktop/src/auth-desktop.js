@@ -7,6 +7,7 @@ const { app, safeStorage } = require('electron');
 
 // The desktop cache always lives in Electron's per-user profile.
 const CACHE_FILE = path.join(app.getPath('userData'), 'msal-cache.json');
+const SIGN_OUT_FILE = CACHE_FILE + '.signout-pending';
 let session = {};
 
 const SCOPES = ['Notes.Create', 'Notes.ReadWrite', 'Notes.Read', 'User.Read'];
@@ -90,7 +91,9 @@ function saveCache(active, serialized, legacy = false) {
 }
 
 function requireCurrentSession(active) {
-  if (active !== session) throw new Error('Not signed in. Sign in with Microsoft to continue.');
+  if (active !== session || hasPendingSignOut()) {
+    throw new Error('Not signed in. Sign in with Microsoft to continue.');
+  }
 }
 
 function buildMsalApp(active) {
@@ -194,9 +197,27 @@ function getStorageWarning() {
   return session.storageWarning;
 }
 
+function hasPendingSignOut() {
+  try {
+    fs.lstatSync(SIGN_OUT_FILE);
+    return true;
+  } catch (error) {
+    return error.code !== 'ENOENT';
+  }
+}
+
 function clearSavedSession() {
   // Detach outstanding operations and ignore any old file that stays in place.
   session = { skipDisk: true };
+  // Record the intent before removing either file so a restart never restores
+  // a session whose removal is incomplete.
+  let recorded = true;
+  try {
+    fs.writeFileSync(SIGN_OUT_FILE, '', { flag: 'a', mode: 0o600, flush: true });
+  } catch {
+    recorded = fs.existsSync(SIGN_OUT_FILE);
+  }
+
   let cleanupPending = false;
   for (const file of [CACHE_FILE, CACHE_FILE + '.tmp']) {
     try {
@@ -205,10 +226,17 @@ function clearSavedSession() {
       cleanupPending = true;
     }
   }
-  return cleanupPending;
+  if (cleanupPending) return { cleanupPending, cleanupUnconfirmed: !recorded };
+
+  try {
+    fs.rmSync(SIGN_OUT_FILE, { force: true });
+    return { cleanupPending: false };
+  } catch {
+    return { cleanupPending: true };
+  }
 }
 
 module.exports = {
   createDesktopTokenProvider, getAuthenticatedToken, runAuthFlow, getSignedInAccount,
-  getStorageWarning, clearSavedSession,
+  getStorageWarning, hasPendingSignOut, clearSavedSession,
 };

@@ -9,10 +9,17 @@ const STEPS = { 1: 'step-file', 2: 'step-signin', 3: 'step-section', 4: 'step-im
 const state = { enexPath: null, enexName: null, sectionId: null, sectionLabel: null };
 let accountStatus = { signedIn: false };
 let step = 1;
+let stepVersion = 0;
 let signOutPending = false;
+let destinationRequest;
+let queuedNotebookView;
+let sectionDraftVersion = 0;
 
 function goStep(n) {
+  if (step === 3 && n !== 3) $('new-section-form').hidden = true;
   step = n;
+  stepVersion++;
+  showError('new-section-msg', '');
   for (const id of Object.values(STEPS)) $(id).hidden = true;
   $(STEPS[n]).hidden = false;
   document.querySelectorAll('.stepper .step').forEach((el) => {
@@ -122,7 +129,7 @@ function showAccount(status) {
 }
 
 function renderAccount() {
-  const { phase, signedIn, account, storageWarning, cleanupPending } = accountStatus;
+  const { phase, signedIn, account, storageWarning, cleanupPending, cleanupUnconfirmed } = accountStatus;
   const signingIn = phase === 'signing-in';
   const signingOut = phase === 'signing-out';
   const who = account && (account.username || account.name);
@@ -135,8 +142,13 @@ function renderAccount() {
   $('btn-signin-back').disabled = signingIn;
   $('signin-wait').hidden = !signingIn;
   $('btn-signout-retry').hidden = !cleanupPending;
-  showError('signout-error', cleanupPending
-    ? 'You’re signed out for now. A saved sign-in file is still on this computer. Try again to remove it.' : '');
+  let signOutMessage = '';
+  if (cleanupUnconfirmed) {
+    signOutMessage = 'Could not finish signing out. Try removing the saved sign-in again before closing the app.';
+  } else if (cleanupPending) {
+    signOutMessage = 'You’re signed out for now. A saved sign-in file is still on this computer. Try again to remove it.';
+  }
+  showError('signout-error', signOutMessage);
   let message = '';
   if (signedIn && storageWarning === 'older-sign-in') {
     message = 'You’re signed in for now. The app couldn’t protect your older saved sign-in. Choose Sign out to remove it when you’re done.';
@@ -149,13 +161,19 @@ function renderAccount() {
 
 function updateOperationControls() {
   const signingOut = signOutPending || accountStatus.phase === 'signing-out';
-  const canImport = accountStatus.signedIn && !signingOut && step !== 4;
+  const canImport = accountStatus.signedIn && !signingOut && !destinationRequest && step !== 4;
+  const destinationBusy = !accountStatus.signedIn || signingOut || !!destinationRequest;
+  const creating = destinationRequest?.kind === 'create';
   $('btn-start').disabled = !canImport || !state.sectionId;
   $('btn-retry').disabled = !canImport;
   $('done-error-list').inert = !canImport;
   $('btn-signout').disabled = signingOut || step === 4;
   $('btn-signout-retry').disabled = signingOut;
   $('import-signout-wait').hidden = !signingOut;
+  $('btn-section-refresh').disabled = destinationBusy;
+  $('btn-create-section').setAttribute('aria-disabled', String(destinationBusy));
+  $('btn-create-section').textContent = creating ? 'Creating section…' : 'Create';
+  $('notebooks-loading').hidden = destinationRequest?.kind !== 'load';
 }
 
 // Spell out exactly where the notes will go before anything is written.
@@ -179,7 +197,7 @@ $('btn-signin').addEventListener('click', async () => {
     showAccount(status);
     if (step === 2 && accountStatus.signedIn) {
       goStep(3);
-      await loadNotebooks();
+      await loadNotebooks(true);
     } else if (step === 2 && accountStatus.phase !== 'signing-in') {
       showError('signin-error', friendlyError(status.error, 'signin'));
     }
@@ -203,10 +221,8 @@ async function signOut() {
       showError('signout-error', status.error);
       return;
     }
-    notebookLoad++;
-    state.sectionId = null;
-    state.sectionLabel = null;
-    goStep(state.enexPath ? 2 : 1);
+    clearDestination();
+    if (step !== 1) goStep(state.enexPath ? 2 : 1);
   } catch {
     showError('signout-error', 'Could not check Sign out. Choose Sign out to try again.');
   } finally {
@@ -230,6 +246,7 @@ $('btn-pick').addEventListener('click', async () => {
     return;
   }
   if (!file) return;
+  if (file.path !== state.enexPath) clearDestination();
   state.enexPath = file.path;
   state.enexName = file.name;
   $('file-name').textContent = file.name + humanSize(file.sizeBytes);
@@ -249,7 +266,7 @@ $('btn-file-next').addEventListener('click', async () => {
   }
   if (accountStatus.signedIn) {
     goStep(3);
-    await loadNotebooks();
+    await loadNotebooks(true);
   } else {
     goStep(2);
   }
@@ -257,35 +274,72 @@ $('btn-file-next').addEventListener('click', async () => {
 
 // ── Step 3: pick section ───────────────────────────────────────────────
 
-let notebookLoad = 0;
-
-async function loadNotebooks(selectSectionId) {
-  const request = ++notebookLoad;
+function clearDestination() {
   state.sectionId = null;
   state.sectionLabel = null;
   updateDestination();
-  $('btn-start').disabled = true;
   $('notebooks').hidden = true;
   $('notebooks').innerHTML = '';
   $('new-section').hidden = true;
   $('new-section-form').hidden = true;
-  $('new-section-msg').hidden = true;
-  $('notebooks-loading').hidden = false;
-  showError('section-error', '');
+  $('new-section-name').value = '';
+  $('new-section-notebook').innerHTML = '';
+  sectionDraftChanged();
+  updateOperationControls();
+}
+
+function isDestinationView(view) {
+  return step === 3 && view === stepVersion && accountStatus.signedIn && !signOutPending;
+}
+
+async function runDestinationRequest(kind, run) {
+  const view = stepVersion;
+  destinationRequest = { kind, view };
+  updateOperationControls();
   try {
-    const notebooks = await api.listNotebooks();
-    if (request === notebookLoad) renderNotebooks(notebooks || [], selectSectionId);
-  } catch (err) {
-    if (request === notebookLoad) showError('section-error', friendlyError(err.message, 'load'));
+    await run(() => isDestinationView(view));
   } finally {
-    if (request === notebookLoad) $('notebooks-loading').hidden = true;
+    destinationRequest = undefined;
+    const queued = queuedNotebookView;
+    queuedNotebookView = undefined;
+    if (isDestinationView(queued)) {
+      await loadNotebooks();
+    } else {
+      updateOperationControls();
+    }
   }
+}
+
+async function loadNotebooks(entering = false) {
+  if (!isDestinationView(stepVersion)) return;
+  if (destinationRequest) {
+    // On re-entry, give the current page its own result after the old call settles.
+    if (entering && destinationRequest.view !== stepVersion) queuedNotebookView = stepVersion;
+    return;
+  }
+  showError('section-error', '');
+  showError('new-section-msg', '');
+  await runDestinationRequest('load', async (ownsView) => {
+    try {
+      const notebooks = await api.listNotebooks();
+      if (ownsView()) renderNotebooks(notebooks || [], state.sectionId);
+    } catch (err) {
+      if (ownsView()) showError('section-error', friendlyError(err.message, 'load'));
+    }
+  });
 }
 
 function renderNotebooks(notebooks, selectSectionId) {
   const root = $('notebooks');
+  const selectedNotebook = $('new-section-notebook').value;
   root.innerHTML = '';
+  state.sectionId = null;
+  state.sectionLabel = null;
+  updateDestination();
+  updateOperationControls();
   if (!notebooks || notebooks.length === 0) {
+    root.hidden = true;
+    $('new-section').hidden = true;
     showError('section-error',
       'No OneNote notebooks were found on this account. Create one in OneNote, then click Refresh.');
     return;
@@ -334,6 +388,7 @@ function renderNotebooks(notebooks, selectSectionId) {
         radio.name = 'section';
         radio.value = sec.id;
         radio.addEventListener('change', () => {
+          sectionDraftChanged();
           state.sectionId = sec.id;
           state.sectionLabel = nb.name + ' › ' + sec.name;
           document.querySelectorAll('.section-opt').forEach((o) => o.classList.remove('selected'));
@@ -383,6 +438,7 @@ function renderNotebooks(notebooks, selectSectionId) {
     o.textContent = nb.name;
     sel.appendChild(o);
   }
+  if (notebooks.some((nb) => nb.id === selectedNotebook)) sel.value = selectedNotebook;
   $('new-section').hidden = false;
 
   if (selectSectionId) {
@@ -391,15 +447,27 @@ function renderNotebooks(notebooks, selectSectionId) {
   }
 }
 
+function sectionDraftChanged() {
+  sectionDraftVersion++;
+  showError('new-section-msg', '');
+}
+
+$('new-section-name').addEventListener('input', sectionDraftChanged);
+$('new-section-notebook').addEventListener('change', sectionDraftChanged);
+
 $('btn-new-section-toggle').addEventListener('click', () => {
   const form = $('new-section-form');
   form.hidden = !form.hidden;
+  sectionDraftChanged();
   if (!form.hidden) $('new-section-name').focus();
 });
 
 $('btn-create-section').addEventListener('click', async () => {
+  if (destinationRequest || !isDestinationView(stepVersion)) return;
+  const input = $('new-section-name');
   const notebookId = $('new-section-notebook').value;
-  const name = $('new-section-name').value.trim();
+  const draft = input.value;
+  const name = draft.trim();
   $('new-section-msg').hidden = true;
   if (!name) {
     showError('new-section-msg', 'Type a name for the new section.');
@@ -413,19 +481,40 @@ $('btn-create-section').addEventListener('click', async () => {
     showError('new-section-msg', 'A section name cannot contain  ?  *  \\  /  :  <  >  |  &  #  %  ~');
     return;
   }
-  $('btn-create-section').disabled = true;
-  $('btn-create-section').textContent = 'Creating…';
-  try {
-    const sec = await api.createSection({ notebookId, name });
-    $('new-section-name').value = '';
-    // Reload so the new section appears in the list, and auto-select it.
-    await loadNotebooks(sec && sec.id);
-  } catch (err) {
-    showError('new-section-msg', friendlyError(err && err.message, 'createsection'));
-  } finally {
-    $('btn-create-section').disabled = false;
-    $('btn-create-section').textContent = 'Create';
-  }
+  const version = sectionDraftVersion;
+  await runDestinationRequest('create', async (ownsView) => {
+    const ownsDraft = () => ownsView() && version === sectionDraftVersion &&
+      input.value === draft && $('new-section-notebook').value === notebookId;
+    const canSelect = () => ownsDraft() && !$('notebooks').contains(document.activeElement);
+    let section;
+    try {
+      section = await api.createSection({ notebookId, name });
+      if (!ownsDraft()) return;
+      if (section?.refused) {
+        showError('new-section-msg', 'Couldn’t create the section. Check the notebook and try again.');
+        return;
+      }
+      if (!section?.id) throw new Error('Unconfirmed section');
+    } catch {
+      if (ownsDraft()) {
+        showError('new-section-msg', 'Click Refresh and check whether the section was created before trying again.');
+      }
+      return;
+    }
+
+    showError('new-section-msg', section.alreadyExists
+      ? 'This section is already in the notebook. Click Refresh to see it.'
+      : 'Section created. Click Refresh to see it.');
+    if (!canSelect()) return;
+
+    let notebooks;
+    try { notebooks = await api.listNotebooks(); } catch { return; }
+    if (!canSelect() || !notebooks?.some(nb => nb.sections?.some(sec => sec.id === section.id))) return;
+    showError('section-error', '');
+    renderNotebooks(notebooks, section.id);
+    input.value = '';
+    showError('new-section-msg', '');
+  });
 });
 
 $('btn-section-back').addEventListener('click', () => goStep(1));
@@ -510,7 +599,8 @@ $('btn-cancel').addEventListener('click', async () => {
 });
 
 async function startImport(copyKey) {
-  if (signOutPending || accountStatus.phase === 'signing-out' || !accountStatus.signedIn || step === 4) return;
+  if (signOutPending || accountStatus.phase === 'signing-out' || !accountStatus.signedIn ||
+      destinationRequest || step === 4) return;
   goStep(4);
   counts = { imported: 0, skipped: 0, failed: 0 };
   $('progress-fill').style.width = '0%';

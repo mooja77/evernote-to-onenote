@@ -69,6 +69,10 @@ function createWindow() {
   mainWindow.removeMenu();
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  const contents = mainWindow.webContents;
+  contents.once('did-finish-load', () => {
+    if (accountState.cleanupPending) contents.send('auth:changed', accountState);
+  });
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Guard against closing the window mid-import.
   mainWindow.on('close', (e) => {
@@ -112,13 +116,13 @@ app.on('window-all-closed', () => {
 
 // ── IPC: authentication ──────────────────────────────────────────────────
 
-let accountState = { phase: 'signed-out', signedIn: false, cleanupPending: false, revision: 0 };
+let accountState = { phase: 'signed-out', signedIn: false, cleanupPending: auth.hasPendingSignOut(), revision: 0 };
 let signInRequest;
 
-function setAccountState(phase, { account, cleanupPending = false } = {}) {
+function setAccountState(phase, { account, cleanupPending = false, cleanupUnconfirmed = false } = {}) {
   const signedIn = phase === 'signed-in';
   accountState = {
-    phase, signedIn, account, cleanupPending,
+    phase, signedIn, account, cleanupPending, cleanupUnconfirmed,
     storageWarning: signedIn ? auth.getStorageWarning() : undefined,
     revision: accountState.revision + 1,
   };
@@ -186,8 +190,8 @@ ipcMain.handle('auth:signOut', async (event) => {
   signInRequest = null;
   sectionLinks.clear();
   setAccountState('signing-out');
-  const cleanupPending = await auth.clearSavedSession();
-  return setAccountState('signed-out', { cleanupPending });
+  const cleanup = await auth.clearSavedSession();
+  return setAccountState('signed-out', cleanup);
 });
 
 // Only open a section link received from Graph, never a renderer-supplied URL.

@@ -57,6 +57,7 @@ async function fakeMain(overrides = {}) {
     fs: { mkdirSync() {}, existsSync: () => true, unlinkSync: fs.unlinkSync },
     './auth-desktop': {
       getStorageWarning: () => undefined,
+      hasPendingSignOut: () => false,
       createDesktopTokenProvider: () => async () => 'offline-fixture',
       ...overrides.auth,
     },
@@ -164,13 +165,14 @@ function savedAccount(name) {
 }
 
 async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs.renameSync,
-  rmSync = fs.rmSync, onBrowserPage, onAccountChanged,
+  rmSync = fs.rmSync, writeFileSync = fs.writeFileSync, onBrowserPage, onAccountChanged,
+  profile: existingProfile,
 } = {}) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'e2o-auth-'));
-  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const profile = existingProfile ?? fs.mkdtempSync(path.join(os.tmpdir(), 'e2o-auth-'));
+  if (!existingProfile) t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
   const cache = path.join(profile, 'msal-cache.json');
   const modules = {
-    fs: { ...fs, renameSync, rmSync },
+    fs: { ...fs, renameSync, rmSync, writeFileSync },
     electron: {
       app: { getPath: () => profile },
       safeStorage: {
@@ -241,7 +243,7 @@ async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs
     process: { env: {} },
     require: (id) => modules[id] ?? require(id),
   });
-  const { call, opened } = await fakeMain({
+  const { call, opened, window } = await fakeMain({
     profile, auth: module.exports, onAccountChanged,
     createOneNote: ({ getToken }) => ({
       listNotebooks: async () => {
@@ -255,7 +257,7 @@ async function offlineAuth(t, { protect = true, refresh, signIn, renameSync = fs
     }),
   });
   return {
-    call, opened, cache,
+    call, opened, cache, profile, window,
     savedName() {
       const { encrypted, data } = JSON.parse(fs.readFileSync(cache, 'utf8'));
       assert.equal(encrypted, true);
@@ -384,6 +386,71 @@ for (const suffix of ['', '.tmp']) {
   });
 }
 
+for (const suffix of ['', '.tmp']) {
+  test(suffix ? 'a leftover temporary file keeps cleanup pending after reopening' :
+    'a refused deletion keeps the saved account signed out after closing and reopening', async (t) => {
+    let locked;
+    const failWhileLocked = (file, options) => {
+      if (file === locked) throw Object.assign(new Error('File is locked'), { code: 'EBUSY' });
+      fs.rmSync(file, options);
+    };
+    const first = await offlineAuth(t, { rmSync: failWhileLocked });
+    fs.writeFileSync(first.cache, savedAccount('Older fixture'));
+    assert.equal((await first.call('auth:status')).signedIn, true);
+    fs.copyFileSync(first.cache, first.cache + '.tmp');
+    locked = first.cache + suffix;
+    const removal = first.call('auth:signOut');
+    first.window.close();
+    assert.equal((await removal).cleanupPending, true);
+    assert.equal(fs.existsSync(locked), true);
+
+    let startup;
+    const second = await offlineAuth(t, {
+      profile: first.profile, rmSync: failWhileLocked, signIn: async () => 'New fixture',
+      onAccountChanged: (status) => { startup = status; },
+    });
+    second.window.webContents.emit('did-finish-load');
+    const status = await second.call('auth:status');
+    assert.equal(status.signedIn, false);
+    assert.equal(status.cleanupPending, true);
+    assert.equal(startup?.cleanupPending, true);
+    assert.equal((await second.call('auth:signIn')).signedIn, false);
+    assert.equal(second.opened.length, 0);
+
+    locked = undefined;
+    assert.equal((await second.call('auth:signOut')).cleanupPending, false);
+    assert.equal(fs.existsSync(first.cache), false);
+    assert.equal(fs.existsSync(first.cache + '.tmp'), false);
+    const third = await offlineAuth(t, { profile: first.profile, signIn: async () => 'New fixture' });
+    assert.equal((await third.call('auth:status')).signedIn, false);
+    assert.equal((await third.call('auth:signIn')).account.name, 'New fixture');
+  });
+}
+
+test('sign-out reports when the profile refused both recording and removing the saved sign-in', async (t) => {
+  let blocked = false;
+  const { call, cache } = await offlineAuth(t, {
+    writeFileSync(file, ...args) {
+      if (blocked) throw Object.assign(new Error('Profile refused the write'), { code: 'EACCES' });
+      fs.writeFileSync(file, ...args);
+    },
+    rmSync(file, options) {
+      if (blocked) throw Object.assign(new Error('Profile refused removal'), { code: 'EACCES' });
+      fs.rmSync(file, options);
+    },
+  });
+  fs.writeFileSync(cache, savedAccount('Older fixture'));
+  assert.equal((await call('auth:status')).signedIn, true);
+  blocked = true;
+  const status = await call('auth:signOut');
+  assert.equal(status.signedIn, false);
+  assert.equal(status.cleanupPending, true);
+  assert.equal(status.cleanupUnconfirmed, true);
+  assert.equal(fs.existsSync(cache), true);
+  blocked = false;
+  assert.equal((await call('auth:signOut')).cleanupPending, false);
+});
+
 test('Microsoft callback pages send the user back to the app for the result', async (t) => {
   let pages;
   const { call } = await offlineAuth(t, {
@@ -423,7 +490,7 @@ test('main rejects import during sign-out and sign-out during import', async () 
   assert.equal(tooSoon.ok, false);
   assert.match(tooSoon.error, /sign.out.*finish/i);
   assert.equal(started, 0);
-  remove.resolve(false);
+  remove.resolve({ cleanupPending: false });
   await signOut;
   assert.equal((await call('import:start', args)).ok, false);
 
