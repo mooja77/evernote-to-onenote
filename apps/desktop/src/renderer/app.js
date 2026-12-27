@@ -16,6 +16,58 @@ let queuedNotebookView;
 let sectionDraftVersion = 0;
 let sampleOpening = false;
 let sampleVersion = 0;
+let openingOneNote = false;
+let openOneNoteAttempt = 0;
+
+const OPEN_ONENOTE_LABEL = 'Opening OneNote…';
+const OPEN_NOTEBOOKS_ERROR = 'Open the OneNote app to see your notebooks.';
+const OPEN_SECTION_ERROR = 'Open the OneNote app and find the section shown above.';
+
+function restoreOpenOneNoteButton(button, label) {
+  button.setAttribute('aria-disabled', 'false');
+  button.setAttribute('aria-busy', 'false');
+  button.textContent = label;
+}
+
+function resetOpenOneNote() {
+  openOneNoteAttempt++;
+  restoreOpenOneNoteButton($('btn-open-onenote'), 'Open in OneNote');
+  restoreOpenOneNoteButton($('btn-open-notebooks'), 'Open OneNote');
+  showError('done-open-error', '');
+  if ($('section-error').textContent === OPEN_NOTEBOOKS_ERROR) {
+    showError('section-error', '');
+  }
+}
+
+async function openOneNoteFrom({ buttonId, defaultLabel, stepId, errorId, errorMessage, sectionId }) {
+  if (openingOneNote) return;
+  const button = $(buttonId);
+  const attempt = ++openOneNoteAttempt;
+  openingOneNote = true;
+  showError('done-open-error', '');
+  if (errorId === 'section-error' && $(errorId).textContent === OPEN_NOTEBOOKS_ERROR) {
+    showError(errorId, '');
+  }
+  button.setAttribute('aria-disabled', 'true');
+  button.setAttribute('aria-busy', 'true');
+  button.textContent = OPEN_ONENOTE_LABEL;
+  try {
+    if (sectionId === undefined) {
+      await api.openOneNote();
+    } else {
+      await api.openOneNote(sectionId);
+    }
+  } catch {
+    if (attempt === openOneNoteAttempt && !$(stepId).hidden) {
+      showError(errorId, errorMessage);
+    }
+  } finally {
+    openingOneNote = false;
+    if (attempt === openOneNoteAttempt && !$(stepId).hidden) {
+      restoreOpenOneNoteButton(button, defaultLabel);
+    }
+  }
+}
 
 function clearSampleStatus() {
   sampleVersion++;
@@ -27,6 +79,7 @@ function goStep(n) {
   step = n;
   stepVersion++;
   clearSampleStatus();
+  resetOpenOneNote();
   showError('new-section-msg', '');
   for (const id of Object.values(STEPS)) $(id).hidden = true;
   $(STEPS[n]).hidden = false;
@@ -219,6 +272,7 @@ $('btn-signin-back').addEventListener('click', () => goStep(1));
 
 async function signOut() {
   if (signOutPending || step === 4) return;
+  resetOpenOneNote();
   signOutPending = true;
   updateOperationControls();
   showError('signout-error', '');
@@ -528,13 +582,13 @@ $('btn-create-section').addEventListener('click', async () => {
 
 $('btn-section-back').addEventListener('click', () => goStep(1));
 $('btn-section-refresh').addEventListener('click', () => loadNotebooks());
-$('btn-open-notebooks').addEventListener('click', async () => {
-  try {
-    await api.openOneNote();
-  } catch {
-    showError('section-error', 'Open the OneNote app to see your notebooks.');
-  }
-});
+$('btn-open-notebooks').addEventListener('click', () => openOneNoteFrom({
+  buttonId: 'btn-open-notebooks',
+  defaultLabel: 'Open OneNote',
+  stepId: 'step-section',
+  errorId: 'section-error',
+  errorMessage: OPEN_NOTEBOOKS_ERROR,
+}));
 $('btn-start').addEventListener('click', startImport);
 
 // Keep local help available even if the Electron bridge cannot start. This is
@@ -716,17 +770,22 @@ function showDone(result) {
   goStep(5);
 }
 
-$('btn-open-onenote').addEventListener('click', async () => {
-  try {
-    await api.openOneNote(state.sectionId);
-  } catch {
-    showError('done-open-error', 'Open the OneNote app and find the section shown above.');
-  }
+$('btn-open-onenote').addEventListener('click', () => openOneNoteFrom({
+  buttonId: 'btn-open-onenote',
+  defaultLabel: 'Open in OneNote',
+  stepId: 'step-done',
+  errorId: 'done-open-error',
+  errorMessage: OPEN_SECTION_ERROR,
+  sectionId: state.sectionId,
+}));
+
+$('btn-retry').addEventListener('click', () => {
+  resetOpenOneNote();
+  return startImport();
 });
 
-$('btn-retry').addEventListener('click', startImport);
-
 $('btn-again').addEventListener('click', () => {
+  resetOpenOneNote();
   state.enexPath = null;
   state.enexName = null;
   state.sectionId = null;
