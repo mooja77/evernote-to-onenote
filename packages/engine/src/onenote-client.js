@@ -65,7 +65,7 @@ class OneNoteClient {
     return this._post(`${GRAPH_BASE}/notebooks`, { displayName: name });
   }
 
-  async createSection(notebookId, name) {
+  async createSection(notebookId, name, { reportExisting = false } = {}) {
     if (this.dryRun) {
       console.log(`  [dry-run] Would create section: "${name}" in notebook ${notebookId}`);
       return { id: 'dry-run-section-id', displayName: name };
@@ -73,7 +73,7 @@ class OneNoteClient {
     const found = (await this.listSections(notebookId)).find(s => s.displayName === name);
     if (found) {
       console.log(`  Using existing section: "${name}"`);
-      return found;
+      return reportExisting ? { ...found, alreadyExists: true } : found;
     }
     return this._post(`${GRAPH_BASE}/notebooks/${notebookId}/sections`, { displayName: name });
   }

@@ -154,6 +154,7 @@ Section
   ${Else}
     CreateShortcut "$SMPROGRAMS\${START_LINK}" "$INSTDIR\${PRODUCT_FILENAME}.exe"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Evernote to OneNote (Windows Setup)"
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\${UNINSTALLER}"'
     WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
     WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1

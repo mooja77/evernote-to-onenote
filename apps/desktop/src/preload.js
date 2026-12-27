@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld('api', {
   authStatus: () => ipcRenderer.invoke('auth:status'),
   signIn: () => ipcRenderer.invoke('auth:signIn'),
   signOut: () => ipcRenderer.invoke('auth:signOut'),
+  onAccountChanged: (cb) => {
+    ipcRenderer.on('auth:changed', (_event, status) => cb(status));
+  },
 
   // Open the user's OneNote in their browser
   openOneNote: (sectionId) => ipcRenderer.invoke('app:openOneNote', sectionId),
