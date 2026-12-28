@@ -51,7 +51,9 @@ if (trackedPrivate.length > 0) {
 }
 
 const packJson = JSON.parse(runNpm(['pack', '--json', '--dry-run']));
-const packed = (packJson[0]?.files || []).map(file => file.path).sort();
+// npm 12 returns an object keyed by package name; older versions return a list.
+const packInfo = Object.values(packJson)[0];
+const packed = (packInfo?.files || []).map(file => file.path).sort();
 
 const packedPrivate = packed.filter(file => {
   if (file.startsWith('package/tests/fixtures/') && file.endsWith('.enex')) return false;
