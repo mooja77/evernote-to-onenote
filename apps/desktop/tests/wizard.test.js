@@ -485,3 +485,207 @@ test('the wizard blocks Start import while Sign out is pending', async () => {
   assert.equal(imports, 0);
   assert.equal(elements.get('import-signout-wait').hidden, true);
 });
+
+async function openDoneStep(overrides = {}) {
+  const wizard = startWizard({
+    authStatus: async () => destinationAccount,
+    listNotebooks: async () => [{ id: 'nb', name: 'Notebook', sections: [{ id: 'sec', name: 'Section' }] }],
+    startImport: async () => ({
+      ok: true,
+      summary: { total: 1, imported: 1, skipped: 0, failed: 0, cancelled: false, errors: [] },
+    }),
+    ...overrides,
+  });
+  await wizard.click('btn-pick');
+  await wizard.click('btn-file-next');
+  wizard.elements.get('notebooks').children[0].children[1].children[0].children[0].change();
+  await wizard.click('btn-start');
+  return wizard;
+}
+
+test('Open in OneNote ignores repeat clicks while opening and keeps focus with aria-disabled', async () => {
+  const reply = pendingReply();
+  const calls = [];
+  const wizard = await openDoneStep({
+    openOneNote: (sectionId) => {
+      calls.push(sectionId);
+      return reply.promise;
+    },
+  });
+  const button = wizard.elements.get('btn-open-onenote');
+  button.focus();
+  const first = wizard.click('btn-open-onenote');
+  const second = wizard.click('btn-open-onenote');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0], 'sec');
+  assert.equal(button.disabled, false);
+  assert.equal(button.attributes['aria-disabled'], 'true');
+  assert.equal(button.attributes['aria-busy'], 'true');
+  assert.equal(button.textContent, 'Opening OneNote…');
+  assert.equal(wizard.focused(), button);
+
+  reply.resolve();
+  await Promise.all([first, second]);
+  assert.equal(button.attributes['aria-disabled'], 'false');
+  assert.equal(button.attributes['aria-busy'], 'false');
+  assert.equal(button.textContent, 'Open in OneNote');
+  assert.equal(wizard.focused(), button);
+});
+
+test('Open OneNote shares a single-flight guard across btn-open-onenote and btn-open-notebooks', async () => {
+  const firstReply = pendingReply();
+  const calls = [];
+  const wizard = await openDoneStep({
+    openOneNote: (...args) => {
+      calls.push(args);
+      return calls.length === 1 ? firstReply.promise : secondReply.promise;
+    },
+  });
+  const secondReply = pendingReply();
+
+  const fromDone = wizard.click('btn-open-onenote');
+  const blockedNotebooks = wizard.click('btn-open-notebooks');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], ['sec']);
+  firstReply.resolve();
+  await Promise.all([fromDone, blockedNotebooks]);
+
+  const fromNotebooks = wizard.click('btn-open-notebooks');
+  const blockedDone = wizard.click('btn-open-onenote');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], []);
+  assert.equal(wizard.elements.get('btn-open-notebooks').attributes['aria-disabled'], 'true');
+  assert.equal(wizard.elements.get('btn-open-notebooks').attributes['aria-busy'], 'true');
+  assert.equal(wizard.elements.get('btn-open-notebooks').textContent, 'Opening OneNote…');
+  secondReply.resolve();
+  await Promise.all([fromNotebooks, blockedDone]);
+});
+
+test('Open in OneNote rejection shows plain message and retrying clears it', async () => {
+  const secondReply = pendingReply();
+  let calls = 0;
+  const wizard = await openDoneStep({
+    openOneNote: () => {
+      calls++;
+      if (calls === 1) return Promise.reject(new Error('No browser'));
+      return secondReply.promise;
+    },
+  });
+
+  await wizard.click('btn-open-onenote');
+  assert.equal(wizard.elements.get('done-open-error').hidden, false);
+  assert.equal(
+    wizard.elements.get('done-open-error').textContent,
+    'Open the OneNote app and find the section shown above.',
+  );
+  assert.equal(wizard.elements.get('btn-open-onenote').attributes['aria-disabled'], 'false');
+  assert.equal(wizard.elements.get('btn-open-onenote').attributes['aria-busy'], 'false');
+  assert.equal(wizard.elements.get('btn-open-onenote').textContent, 'Open in OneNote');
+
+  const retry = wizard.click('btn-open-onenote');
+  assert.equal(wizard.elements.get('done-open-error').hidden, true);
+  assert.equal(wizard.elements.get('done-open-error').textContent, '');
+  assert.equal(wizard.elements.get('btn-open-onenote').textContent, 'Opening OneNote…');
+  secondReply.resolve();
+  await retry;
+  assert.equal(wizard.elements.get('done-open-error').hidden, true);
+  assert.equal(wizard.elements.get('btn-open-onenote').textContent, 'Open in OneNote');
+});
+
+test('leaving Step 5 via btn-again before Open OneNote rejects leaves Step 1 and new file clean', async () => {
+  const reply = pendingReply();
+  let picks = 0;
+  const wizard = await openDoneStep({
+    pickEnex: async () => (++picks === 1
+      ? { path: 'first.enex', name: 'first.enex', sizeBytes: 255 }
+      : { path: 'second.enex', name: 'second.enex', sizeBytes: 2048 }),
+    openOneNote: () => reply.promise,
+  });
+
+  const opening = wizard.click('btn-open-onenote');
+  await wizard.click('btn-again');
+  const pickButton = wizard.elements.get('btn-pick');
+  pickButton.focus();
+  await wizard.click('btn-pick');
+
+  reply.reject(new Error('Late refusal'));
+  await opening;
+
+  assert.equal(wizard.elements.get('step-file').hidden, false);
+  assert.equal(wizard.elements.get('step-done').hidden, true);
+  assert.equal(wizard.elements.get('file-chosen').hidden, false);
+  assert.equal(wizard.elements.get('file-name').textContent, 'second.enex (2 KB)');
+  assert.equal(wizard.elements.get('btn-file-next').disabled, false);
+  assert.equal(wizard.elements.get('done-open-error').hidden, true);
+  assert.equal(wizard.elements.get('done-open-error').textContent, '');
+  assert.equal(wizard.focused(), pickButton);
+});
+
+test('signing out or retrying while Open OneNote is in flight suppresses late errors', async () => {
+  const signOutOpen = pendingReply();
+  const signOutReply = pendingReply();
+  const w1 = await openDoneStep({
+    openOneNote: () => signOutOpen.promise,
+    signOut: () => signOutReply.promise,
+  });
+  const opening1 = w1.click('btn-open-onenote');
+  const signingOut = w1.click('btn-signout');
+  signOutOpen.reject(new Error('Refused during sign-out'));
+  await opening1;
+  assert.equal(w1.elements.get('done-open-error').hidden, true);
+  signOutReply.resolve({ signedIn: false });
+  await signingOut;
+  assert.equal(w1.elements.get('step-signin').hidden, false);
+  assert.equal(w1.elements.get('done-open-error').hidden, true);
+
+  const retryOpen = pendingReply();
+  const w2 = await openDoneStep({
+    startImport: async () => ({
+      ok: true,
+      summary: { total: 1, imported: 1, skipped: 0, failed: 1, cancelled: false, errors: [{ index: 1, title: 'N', message: '413' }] },
+    }),
+    openOneNote: () => retryOpen.promise,
+  });
+  const opening2 = w2.click('btn-open-onenote');
+  await w2.click('btn-retry');
+  retryOpen.reject(new Error('Refused after retry'));
+  await opening2;
+  assert.equal(w2.elements.get('step-done').hidden, false);
+  assert.equal(w2.elements.get('done-open-error').hidden, true);
+  assert.equal(w2.elements.get('btn-open-onenote').textContent, 'Open in OneNote');
+});
+
+test('Open OneNote on Step 3 handles rejection retry, step exit and re-entry cleanly', async () => {
+  const firstReply = pendingReply();
+  const secondReply = pendingReply();
+  let calls = 0;
+  const wizard = startWizard({
+    authStatus: async () => destinationAccount,
+    listNotebooks: async () => destinationNotebooks,
+    openOneNote: () => (++calls === 1 ? firstReply.promise : secondReply.promise),
+  });
+  await openDestination(wizard);
+
+  const btn = wizard.elements.get('btn-open-notebooks');
+  btn.focus();
+  const first = wizard.click('btn-open-notebooks');
+  await wizard.click('btn-section-back');
+  await wizard.click('btn-file-next');
+  const blockedWhileOldInFlight = wizard.click('btn-open-notebooks');
+  assert.equal(calls, 1);
+  firstReply.reject(new Error('Stale Step 3 refusal'));
+  await Promise.all([first, blockedWhileOldInFlight]);
+  assert.equal(wizard.elements.get('section-error').hidden, true);
+  assert.equal(btn.textContent, 'Open OneNote');
+
+  const retry = wizard.click('btn-open-notebooks');
+  assert.equal(calls, 2);
+  secondReply.reject(new Error('Current Step 3 refusal'));
+  await retry;
+  assert.equal(wizard.elements.get('section-error').hidden, false);
+  assert.equal(wizard.elements.get('section-error').textContent, 'Open the OneNote app to see your notebooks.');
+
+  const cleared = wizard.click('btn-open-notebooks');
+  assert.equal(wizard.elements.get('section-error').hidden, true);
+  await cleared;
+});
